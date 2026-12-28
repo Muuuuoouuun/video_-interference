@@ -24,9 +24,16 @@ export interface Comment { id: string; versionId: string; frameIn: number; frame
 export interface EditOp { id: string; layerId?: string; layerChange?: LayerChange; commentId: string; versionId: string; type: OpType; frameIn: number; frameOut: number; sourceRanges: SourceRange[]; region?: Region; params: { factor?: number; text?: string; assetRef?: string; volume?: number; kind?: 'text' | 'image' | 'box' | 'drawing'; color?: string; drawings?: Drawing[] }; status: OpStatus; aiNote: string; createdAt: string; interpreter: 'local-rules' | 'anthropic' | 'vertex' | 'manual' }
 /** A plain review bookmark on one version; not feedback and not exported. */
 export interface ReviewMarker { id: string; versionId: string; frame: number; createdAt: string }
+/** One uploaded music or video file. `prepared` says whether the file plays as uploaded or needed a local copy the browser can play. */
+export interface ClipMedia { id: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; mimeType: string; durationFrames: number; hasAudio: boolean; channels?: number; width?: number; height?: number; prepared: 'original' | 'converted'; createdAt: string }
+/** Music or video laid over the timeline as a live layer: previewed without rendering, never part of a version's snapshot.
+ * startFrame belongs to versionId; trimIn and durationFrames count frames of the clip's own media. Levels are 0..1. */
+export interface TimelineClip { id: string; mediaId: string; versionId: string; startFrame: number; trimIn: number; durationFrames: number; volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region; createdAt: string }
+/** The one explicit export that combines a version with its clips. mode 'audio' keeps the picture as is and only mixes sound. */
+export interface ClipRender { id: string; versionId: string; versionNumber: number; signature: string; mode: 'audio' | 'video'; status: 'running' | 'completed' | 'failed' | 'canceled'; progress: number; mediaUrl?: string; error?: string; createdAt: string; completedAt?: string }
 export interface RenderJob { id: string; versionId: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled'; progress: number; cancelRequested?: boolean; error?: string; createdAt: string; completedAt?: string }
 export interface Capabilities { ffmpeg: boolean; interpreter: 'local-rules' | 'anthropic' | 'vertex'; interpreterLabel: string; transcription: boolean; maxDurationSeconds: number; fps: 30; supportedOps: OpType[] }
-export interface AppState { project: Project; asset: Asset; versions: Version[]; comments: Comment[]; deletedComments?: Comment[]; ops: EditOp[]; jobs: RenderJob[]; attachments: Attachment[]; markers: ReviewMarker[]; capabilities: Capabilities }
+export interface AppState { project: Project; asset: Asset; versions: Version[]; comments: Comment[]; deletedComments?: Comment[]; ops: EditOp[]; jobs: RenderJob[]; attachments: Attachment[]; markers: ReviewMarker[]; clipMedia: ClipMedia[]; clips: TimelineClip[]; clipRevision: number; clipRender: ClipRender | null; capabilities: Capabilities }
 export interface EmptyState { empty: true; capabilities: Capabilities }
 export type BootstrapState = AppState | EmptyState;
 export interface CreateComment { versionId: string; frameIn: number; frameOut?: number; contextFrame?: number; kind?: 'request' | 'note'; category?: FeedbackCategory; sceneDescription?: string; text: string; drawings?: Drawing[]; attachmentIds?: string[]; voiceAssetId?: string }

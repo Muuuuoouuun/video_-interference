@@ -23,6 +23,8 @@ import { FEEDBACK_CATEGORIES } from '../../packages/core/feedback-category.mjs';
 import { IMAGE_ATTACHMENT_LIMIT, VOICE_MAX_BYTES, VOICE_MAX_SECONDS } from '../../packages/core/comment-attachments.mjs';
 import { transcribeVoice, transcriptionConfig } from './transcription.mjs';
 import { writeZip } from './zip.mjs';
+import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia } from './timeline-clips.mjs';
+import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../packages/core/timeline-clips.mjs';
 import { createVertexImageJobs } from './vertex-image-jobs.mjs';
 import { createVertexAudioJobs } from './vertex-audio-jobs.mjs';
 import { createVertexVideoJobs } from './vertex-video-jobs.mjs';
@@ -51,6 +53,8 @@ const initializationTasks = new Set();
 const filmstripTasks = new Map();
 const feedbackExportTasks = new Map();
 let premiereExportInFlight = false;
+/** The combined-MP4 export in progress. It is separate from version renders, so clips and feedback stay editable. */
+let clipRenderController = null;
 const transcriptionControllers = new Map();
 let filmstripTail = Promise.resolve();
 /** What the start screen shows while a video is received and normalized; null when no import runs. */
@@ -64,7 +68,7 @@ function publicState() {
   const capabilities = { ffmpeg: true, interpreter: interpreterMode(), interpreterLabel: interpreterMode() === 'vertex' ? 'Vertex AI 설정됨 · 요청 해석 시 선택 장면 전송' : interpreterMode() === 'anthropic' ? 'Claude API 연결됨 · 승인 후 실행' : '로컬 규칙 해석 · AI API 미연결', transcription: Boolean(transcriptionConfig()), maxDurationSeconds: 600, fps: 30, supportedOps: ['cut', 'trim', 'speed', 'subtitle', 'overlay', 'audio', 'note'] };
   if (!data.state) return { empty: true, capabilities };
   const comments = data.state.comments.filter(comment => !comment.deletedAt), ids = new Set(comments.map(comment => comment.id));
-  return { ...data.state, markers: data.state.markers ?? [], comments, deletedComments: data.state.comments.filter(comment => comment.deletedAt), ops: data.state.ops.filter(op => ids.has(op.commentId)), capabilities };
+  return { ...data.state, markers: data.state.markers ?? [], clipMedia: data.state.clipMedia ?? [], clips: data.state.clips ?? [], clipRevision: data.state.clipRevision ?? 0, clipRender: data.state.clipRender ?? null, comments, deletedComments: data.state.comments.filter(comment => comment.deletedAt), ops: data.state.ops.filter(op => ids.has(op.commentId)), capabilities };
 }
 
 function requireProject() {
@@ -127,7 +131,7 @@ async function importAsset(sourcePath, name, { signal, onProgress } = {}) {
     const asset = { id: assetId, name, ...info, mediaUrl: `/media/${previewId}`, thumbnailUrl: `/media/${thumbId}` };
     const timelineMap = [{ sourceIn: 0, sourceOut: info.durationFrames, outputIn: 0, outputOut: info.durationFrames, speed: 1, volume: 1 }];
     const version = { id: versionId, assetId, number: 1, parentVersionId: null, durationFrames: info.durationFrames, mediaUrl: asset.mediaUrl, thumbnailUrl: asset.thumbnailUrl, opIds: [], appliedOpIds: [], timelineMap, createdAt: now(), status: 'ready', label: '원본' };
-    data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [] };
+    data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], clipMedia: [], clips: [], clipRender: null };
     data.files[assetId] = { sourcePath, previewPath, path: sourcePath, mimeType: 'application/octet-stream', name };
     data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${data.state.project.name}.mp4` };
     data.files[thumbId] = { path: thumbPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
@@ -231,6 +235,83 @@ function createMarker(input, workspace) {
   const existing = workspace.markers.find(item => item.versionId === version.id && item.frame === input.frame); if (existing) return existing;
   const marker = { id: uid('marker'), versionId: version.id, frame: input.frame, createdAt: now() };
   workspace.markers.push(marker); save(); return marker;
+}
+
+const readyVersion = (workspace, id) => workspace.versions.find(item => item.id === id && item.status === 'ready');
+
+async function addClipMedia(req, res, name, workspace) {
+  const id = uid('clipmedia'), directory = join(storageRoot, 'media'), uploadPath = join(directory, `${id}-upload${extname(name).slice(0, 12)}`);
+  // Pressing cancel or closing the page drops the connection and stops a conversion in progress.
+  const controller = new AbortController(), disconnected = () => { if (!res.writableFinished) controller.abort(new DOMException('파일 추가를 취소했습니다.', 'AbortError')); };
+  let prepared;
+  attaching++;
+  res.once('close', disconnected);
+  try {
+    await receiveFile(req, uploadPath, CLIP_MAX_BYTES);
+    prepared = await prepareClipMedia({ uploadPath, directory, id, signal: controller.signal });
+    controller.signal.throwIfAborted(); assertWorkspace(workspace);
+    const { path, ...info } = prepared;
+    data.files[id] = { path, originalPath: uploadPath, mimeType: info.mimeType, name };
+    const media = { id, name, mediaUrl: `/media/${id}`, ...info, createdAt: now() };
+    (workspace.clipMedia ??= []).push(media); save(); return media;
+  } catch (error) { await Promise.all([uploadPath, prepared?.path].filter(Boolean).map(path => rm(path, { force: true }))); throw error; }
+  finally { attaching--; res.off('close', disconnected); }
+}
+
+/**
+ * Saves the whole clip list. Every edit, including undo, is one list the client computed with the shared rules, so
+ * there is one place that validates. The revision keeps a second window from silently overwriting the first.
+ */
+function saveClips(input, workspace) {
+  if (!input || !Array.isArray(input.clips) || !Number.isInteger(input.revision)) throw fail('클립 목록 형식이 유효하지 않습니다.');
+  if (input.revision !== (workspace.clipRevision ?? 0)) throw fail('다른 창에서 클립이 바뀌었습니다. 최신 상태를 불러왔으니 다시 편집해 주세요.', 409);
+  if (input.clips.length > CLIP_LIMIT) throw fail(`클립은 최대 ${CLIP_LIMIT}개까지 얹을 수 있습니다.`);
+  const ids = new Set();
+  const clips = input.clips.map(item => {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^clip_[\w-]{1,80}$/.test(item.id) || ids.has(item.id) || typeof item.createdAt !== 'string' || !Number.isFinite(Date.parse(item.createdAt))) throw fail('클립 형식이 유효하지 않습니다.');
+    ids.add(item.id);
+    return { id: item.id, ...validateClip(item, workspace.clipMedia?.find(media => media.id === item.mediaId), readyVersion(workspace, item.versionId)), createdAt: item.createdAt };
+  });
+  workspace.clips = clips; workspace.clipRevision = input.revision + 1; save();
+  return { clips, clipRevision: workspace.clipRevision };
+}
+
+/** Combines the version on screen with its clips into one MP4. This is the only step that encodes clips. */
+function createClipRender(input, workspace) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'versionId')) throw fail('영상 만들기 요청 형식이 유효하지 않습니다.');
+  if (clipRenderController || rendering || attaching || feedbackExportTasks.size) throw fail('진행 중인 미디어 작업이 끝난 뒤 영상을 만들어 주세요.', 409);
+  const version = readyVersion(workspace, input.versionId);
+  if (!version) throw fail('영상을 만들 버전을 찾지 못했습니다.', 404);
+  const resolved = resolveClips(workspace.clips ?? [], workspace.clipMedia ?? [], workspace.versions, version);
+  if (!resolved.length) throw fail('이 버전에 얹은 음악이나 영상이 없습니다.', 409);
+  const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
+  if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
+  const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
+  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+  const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
+  const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
+  if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
+  workspace.clipRender = record; save();
+  const task = (async () => {
+    const options = { asset: workspace.asset, clips, outputPath, signal: controller.signal, onProgress: progress => { record.progress = Math.round(progress * 100); } };
+    try {
+      if (record.mode === 'audio') await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
+      // Picture clips are laid over a fresh render of the preserved source and this version's operations, not over a re-encode.
+      else await renderVideo({ ...options, sourcePath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
+      controller.signal.throwIfAborted();
+      data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
+      Object.assign(record, { status: 'completed', progress: 100, mediaUrl: `/media/${id}`, completedAt: now() });
+      // Only the latest combined file is kept; it can always be made again from the clips.
+      const old = previous && data.files[previous.id];
+      if (old) { delete data.files[previous.id]; await rm(old.path, { force: true }).catch(() => {}); }
+    } catch (error) {
+      await rm(outputPath, { force: true }).catch(() => {});
+      if (controller.signal.aborted) Object.assign(record, { status: 'canceled', completedAt: now() });
+      else Object.assign(record, { status: 'failed', error: error.message, completedAt: now() });
+    } finally { clipRenderController = null; save(); }
+  })();
+  renderTasks.set(id, task); void task.finally(() => renderTasks.delete(id)).catch(() => {});
+  return record;
 }
 
 function deleteComment(comment, workspace) {
@@ -540,7 +621,7 @@ async function executeJob(job, version, snapshot, selected, controller) {
 
 function createRender(input) {
   requireProject();
-  if (rendering || importing || feedbackExportTasks.size) throw fail('현재 미디어 작업이 진행 중입니다. 완료 후 다시 실행해 주세요.', 409);
+  if (rendering || importing || clipRenderController || feedbackExportTasks.size) throw fail('현재 미디어 작업이 진행 중입니다. 완료 후 다시 실행해 주세요.', 409);
   const parent = data.state.versions.find(v => v.id === input.parentVersionId && v.status === 'ready');
   if (!parent) throw fail('기준 버전을 찾지 못했습니다.');
   if (!Array.isArray(input.opIds) || !input.opIds.length || new Set(input.opIds).size !== input.opIds.length) throw fail('승인한 편집 요청을 선택해 주세요.');
@@ -647,7 +728,7 @@ async function handleRequest(req, res) {
       return json(res, 201, createLayerChange(layerChangeMatch[1], layerChangeMatch[2], input));
     }
     if (req.method === 'POST' && path === '/api/assets') {
-      if (importing || rendering || attaching || interpreting.size || feedbackExportTasks.size || transcriptionControllers.size) throw fail('미디어 업로드·해석·렌더·받아쓰기가 끝난 후 새 영상을 열어 주세요.', 409);
+      if (importing || rendering || clipRenderController || attaching || interpreting.size || feedbackExportTasks.size || transcriptionControllers.size) throw fail('미디어 업로드·해석·렌더·받아쓰기가 끝난 후 새 영상을 열어 주세요.', 409);
       const name = safeName(req); if (!/\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(name)) throw fail('MP4, MOV, M4V, WebM, MKV, AVI 영상을 지원합니다.');
       const sourcePath = join(storageRoot, 'media', `${uid('source')}${extname(name).toLowerCase()}`);
       importing = true; cancelFilmstrips('새 영상 열기를 우선 실행합니다. 현재 영상에서 썸네일을 다시 불러와 주세요.');
@@ -693,6 +774,14 @@ async function handleRequest(req, res) {
         return json(res, 201, attachment);
       } catch (error) { await Promise.all([rm(uploadPath, { force: true }), ...(normalizedPath ? [rm(normalizedPath, { force: true })] : [])]); throw error; }
       finally { attaching--; }
+    }
+    if (req.method === 'POST' && path === '/api/clip-media') { requireProject(); return json(res, 201, await addClipMedia(req, res, safeName(req), data.state)); }
+    if (req.method === 'PUT' && path === '/api/clips') { const { input, workspace } = await projectBody(req); return json(res, 200, saveClips(input, workspace)); }
+    if (path === '/api/clip-render' && req.method === 'GET') { requireProject(); return json(res, 200, data.state.clipRender ?? null); }
+    if (path === '/api/clip-render' && req.method === 'POST') { const { input, workspace } = await projectBody(req); return json(res, 202, createClipRender(input, workspace)); }
+    if (path === '/api/clip-render' && req.method === 'DELETE') {
+      requireProject(); if (!clipRenderController) throw fail('진행 중인 영상 만들기가 없습니다.', 409);
+      clipRenderController.abort(new DOMException('영상 만들기를 취소했습니다.', 'AbortError')); return json(res, 202, data.state.clipRender);
     }
     if (req.method === 'POST' && path === '/api/markers') { const { input, workspace } = await projectBody(req); return json(res, 201, createMarker(input, workspace)); }
     const markerMatch = path.match(/^\/api\/markers\/([\w-]+)$/);
@@ -808,6 +897,7 @@ async function shutdown() {
   for (const item of feedbackExportTasks.values()) item.controller.abort(reason);
   for (const controller of interpretationControllers.values()) controller.abort(reason);
   for (const controller of transcriptionControllers.values()) controller.abort(reason);
+  clipRenderController?.abort(reason);
   for (const [id, controller] of jobControllers) {
     const job = data.state?.jobs.find(item => item.id === id); if (job) job.cancelRequested = true;
     controller.abort(reason);

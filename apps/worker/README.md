@@ -26,6 +26,8 @@ Graphic rasters use a content-keyed, atomically written PNG cache in `storage/jo
 
 Audio retains its original start offset relative to video in both the preview proxy and renders. Imports store `Asset.audioOffsetSeconds`; older assets without that field are probed from the preserved source when rendered. Positive offsets receive leading silence and negative offsets trim audio that preceded the video, using FFmpeg's [timestamp-aware resampler](https://ffmpeg.org/ffmpeg-resampler.html). A 1× segment uses audio passthrough after alignment, avoiding an unnecessary tempo filter. Proxy padding ends with the video rather than extending its duration.
 
+Clips (`AppState.clips`) are music and video laid over a version as a live layer. They never become edit operations and are not part of a version snapshot: the browser plays them in step with the version's own video, so no request encodes anything while clips are placed, moved or trimmed. `packages/core/timeline-clips.mjs` resolves placement, levels, fades and picture boxes for both the browser and the exporter. A clip keeps `versionId` and `startFrame` of the version it was placed on and follows its scene to other versions. `POST /api/clip-render` is the only step that combines them: `mode:'audio'` copies the encoded picture and mixes sound, `mode:'video'` renders the preserved source with the version's operations and lays the clips on top. Only the latest combined file is kept, and `ClipRender.signature` tells whether it still matches the clips.
+
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | `GET /api/state` | — | `AppState` or `EmptyState` |
@@ -41,6 +43,9 @@ Audio retains its original start offset relative to video in both the preview pr
 | `GET /api/jobs/:id` | — | `RenderJob` |
 | `POST /api/jobs/:id/cancel` | JSON `{}`; queued/running job only | HTTP 202 `RenderJob` with `cancelRequested:true` |
 | `PATCH /api/project` | JSON `{activeVersionId}`; completed version only | `Project` |
+| `POST /api/clip-media` | Raw music or video body; encoded `x-file-name` | `ClipMedia`. H.264 MP4, AAC and WAV are used as uploaded; other sound is unpacked to WAV and other video becomes H.264 once. Dropping the connection cancels it |
+| `PUT /api/clips` | JSON `{clips: TimelineClip[], revision}` | `{clips, clipRevision}`; replaces the whole list. 409 when `revision` is not the current `AppState.clipRevision` |
+| `POST /api/clip-render` | JSON `{versionId}` | `ClipRender`, HTTP 202. `GET` reads the latest one, `DELETE` cancels a running one |
 | `GET/HEAD /media/:id` | Optional byte `Range`; `?download=1` adds download header | Stream with byte ranges |
 
 All mutation calls except raw imports need `Content-Type: application/json`. Errors return `{error:string}` with an appropriate HTTP status. Poll job state or the full state while rendering. A completed render does not change the active version automatically; explicitly select it after completion.

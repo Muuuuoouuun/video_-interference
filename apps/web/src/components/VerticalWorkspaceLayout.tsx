@@ -20,10 +20,14 @@ interface Gesture {
   initial: number;
   availableHeight: number;
 }
-interface Props { viewer: ReactNode; children: ReactNode; compact: boolean; simple?: boolean }
+interface Props {
+  viewer: ReactNode; children: ReactNode; compact: boolean; simple?: boolean;
+  /** Room for rows that come and go, such as laid clips. Added to the chosen height and never saved with it. */
+  extraHeight?: number;
+}
 
 /** Local sizing state keeps video, drawings and dock inputs mounted throughout a gesture. */
-export function VerticalWorkspaceLayout({ viewer, children, compact, simple = false }: Props) {
+export function VerticalWorkspaceLayout({ viewer, children, compact, simple = false, extraHeight = 0 }: Props) {
   const [preferred, setPreferred] = useState(readHeight);
   const preferredRef = useRef(preferred);
   const [availableHeight, setAvailableHeight] = useState<number | null>(null);
@@ -33,8 +37,9 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
   const rafRef = useRef<number | null>(null);
   const keyboardPending = useRef(false);
   const dockId = useId();
-  const height = simple && !compact ? Math.min(160, availableHeight ?? 160) : resolveTimelineHeight(preferred, availableHeight ?? NaN, compact);
-  const limits = timelineHeightLimits(availableHeight ?? NaN);
+  const extra = compact ? 0 : extraHeight, budget = Math.max(0, (availableHeight ?? NaN) - extra);
+  const height = simple && !compact ? Math.min(160 + extra, availableHeight ?? 160 + extra) : resolveTimelineHeight(preferred, budget, compact) + extra;
+  const limits = timelineHeightLimits(budget);
   const adjustable = !compact && !simple && limits.max > limits.min;
 
   const updateHeight = useCallback((next: number) => {
@@ -106,8 +111,8 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
 
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || gestureRef.current || !adjustable) return;
-    const measured = rootRef.current?.clientHeight;
-    if (!measured || timelineHeightLimits(measured).max <= timelineHeightLimits(measured).min) return;
+    const measured = (rootRef.current?.clientHeight ?? 0) - extra;
+    if (measured <= 0 || timelineHeightLimits(measured).max <= timelineHeightLimits(measured).min) return;
     event.preventDefault(); event.stopPropagation(); flushKeyboard();
     event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -144,7 +149,7 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
     if (event.key === 'Enter') { if (!event.repeat) reset(); return; }
     const delta = event.key === 'Home' ? 100000 : event.key === 'End' ? -100000
       : (event.key === 'ArrowUp' ? -1 : 1) * (event.shiftKey ? 40 : 10);
-    updateHeight(resizeTimelineHeight(preferredRef.current, delta, rootRef.current?.clientHeight ?? availableHeight ?? 0));
+    updateHeight(resizeTimelineHeight(preferredRef.current, delta, (rootRef.current?.clientHeight ?? availableHeight ?? 0) - extra));
     keyboardPending.current = true;
   }
 
@@ -152,7 +157,7 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
     style={{ '--vi-timeline-height': `${height}px` } as CSSProperties}>
     <div className="vi-viewer-region">{viewer}</div>
     {!compact && !simple ? <div className="vi-vertical-resize-handle" role="separator" tabIndex={adjustable ? 0 : -1} aria-disabled={!adjustable} aria-label="영상과 타임라인 높이 조절" aria-orientation="horizontal"
-      aria-controls={dockId} aria-valuemin={limits.min} aria-valuemax={limits.max} aria-valuenow={height} aria-valuetext={`타임라인 ${Math.round(height)}픽셀`}
+      aria-controls={dockId} aria-valuemin={limits.min + extra} aria-valuemax={limits.max + extra} aria-valuenow={height} aria-valuetext={`타임라인 ${Math.round(height)}픽셀`}
       title="위아래로 드래그 · ↑ ↓ 10px · Shift 40px · Home 최소 / End 최대 · 더블클릭/Enter 기본 높이 · Esc 드래그 취소"
       data-active={dragging} onPointerDown={begin} onPointerMove={move} onPointerUp={event => end(event, true)} onPointerCancel={event => end(event, false)} onLostPointerCapture={event => end(event, false)}
       onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); if (adjustable) reset(); }} onKeyDown={resizeWithKey} onKeyUp={flushKeyboard} onBlur={flushKeyboard}><span aria-hidden="true"/></div> : null}

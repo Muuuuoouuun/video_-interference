@@ -5,6 +5,7 @@ import { mkdir, writeFile, access, stat, rename } from 'node:fs/promises';
 import { join, dirname, delimiter } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
+import { clipGraph } from './clip-graph.mjs';
 
 export const FPS = 30;
 
@@ -251,7 +252,7 @@ async function batchGraphic(asset, group, directory) {
   return { ...result, batchCacheHit: false };
 }
 
-export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), files = {}, sceneScoresPath, onProgress, signal }) {
+export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), files = {}, clips = [], sceneScoresPath, onProgress, signal }) {
   checkCancellation(signal);
   await mkdir(workingDirectory, { recursive: true });
   const timelineMap = compileTimeline(asset.durationFrames, ops);
@@ -299,11 +300,17 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
     filter.push(`[${label}][${graphic.input}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat:shortest=1[graphic${index}]`);
     label = `graphic${index}`;
   }
+  let sound = 'outa';
+  // Clips are only passed for an explicit combined export; a version's own render never contains them.
+  if (clips.length) {
+    const graph = clipGraph(clips, { asset, durationFrames, firstInput: nextInput, video: label, audio: sound });
+    args.push(...graph.args); filter.push(...graph.filters); label = graph.video; sound = graph.audio;
+  }
   const filterPath = join(workingDirectory, 'filters.txt');
   await writeFile(filterPath, filter.join(';\n'));
   // Scene scores ride on the same render decode; they only feed the estimated overview cuts.
   if (sceneScoresPath) { filter.push(`[${label}]split=2[rendered][scenes]`, `[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`); label = 'rendered'; }
-  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', '[outa]', '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
+  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
   if (sceneScoresPath) args.push('-map', '[scored]', '-t', String(durationFrames / FPS), '-f', 'null', '-');
   const renderStart = Date.now();
   await run(ffmpegPath, args, { durationSeconds: durationFrames / FPS, onProgress, signal });

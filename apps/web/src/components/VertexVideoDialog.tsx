@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Download, Video, LoaderCircle, RefreshCw, X } from 'lucide-react';
+import { Download, Layers, Video, LoaderCircle, RefreshCw, X } from 'lucide-react';
 import { api } from '../api';
 import './VertexImageDialog.css';
 
 type VideoJobStatus = 'submitting' | 'pending' | 'checking' | 'completed' | 'failed' | 'interrupted';
 interface VideoJob { id: string; status: VideoJobStatus; createdAt: string; error?: string; videoUrl?: string }
 interface VideoJobList { enabled: boolean; jobs: VideoJob[] }
-interface Props { open: boolean; onClose: () => void }
+interface Props {
+  open: boolean; onClose: () => void;
+  /** Lays a finished result over the open video at the playhead. Absent while no video is open. */
+  onLay?: (url: string, name: string) => void;
+}
 
 const API_PATH = '/api/vertex-video/jobs';
 const PENDING_KEY = 'vertex-video-pending-request-v1';
@@ -29,7 +33,7 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? '시간 확인 불가' : date.toLocaleString('ko-KR');
 }
 
-export function VertexVideoDialog({ open, onClose }: Props) {
+export function VertexVideoDialog({ open, onClose, onLay }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const inFlight = useRef(false);
   const checkingRef = useRef(false);
@@ -115,7 +119,7 @@ export function VertexVideoDialog({ open, onClose }: Props) {
     <textarea id="vertex-video-prompt" value={prompt} maxLength={2000} onChange={event => setPrompt(event.target.value)} placeholder="예: 숲 위로 천천히 떠오르는 아침 햇살" disabled={submitting} />
     <div className="vertex-image-entry"><small>{prompt.length.toLocaleString()} / 2,000자</small>
       <button className="primary" disabled={!canSubmit} onClick={() => void submit()}>{submitting ? <LoaderCircle size={16} className="spinning" /> : <Video size={16} />}영상 생성</button></div>
-    <p className="vertex-image-note">생성된 영상은 재생과 다운로드로 제공됩니다. 영상이나 프로젝트 첨부에 자동으로 추가하지 않습니다.</p>
+    <p className="vertex-image-note">생성된 영상은 재생과 다운로드로 제공됩니다. 영상이나 프로젝트 첨부에 자동으로 추가하지 않으며, ‘재생 위치에 얹기’를 누를 때만 타임라인에 올립니다.</p>
     {error ? <p className="vertex-image-error" role="alert">{error}</p> : null}
     {pending ? <div className="vertex-image-pending" role="status"><p>요청 결과가 확인되지 않았습니다. 자동 재시도하지 않습니다. 아래 작업 목록에서 먼저 확인해 주세요.</p>
       <button className="secondary" onClick={() => setRefreshTick(value => value + 1)}><RefreshCw size={14} />목록 확인</button>
@@ -129,7 +133,7 @@ export function VertexVideoDialog({ open, onClose }: Props) {
         {job.status === 'pending' ? <><p>생성이 진행 중일 수 있습니다. 상태 확인은 기존 작업을 조회하며 새 영상을 생성하지 않습니다.</p>{job.error ? <p role="status">{job.error}</p> : null}<button className="secondary" disabled={checking} onClick={() => void checkStatus(job.id)}><RefreshCw size={14}/>상태 확인</button></> : null}
         {job.status === 'interrupted' ? <p>앱이 중단되어 결과와 과금 여부를 확인해야 합니다. 자동으로 다시 요청하지 않습니다.</p> : null}
         {job.status === 'failed' ? <p>{job.error || '생성 결과를 확인하지 못했습니다. 요금이 발생했을 수 있습니다.'}</p> : null}
-        {job.status === 'completed' && video ? <><video controls preload="none" src={video} aria-label="생성된 영상 재생" /><a className="secondary vertex-image-download" href={`${video}?download=1`} download><Download size={15} />영상 받기</a></> : null}
+        {job.status === 'completed' && video ? <><video controls preload="none" src={video} aria-label="생성된 영상 재생" /><a className="secondary vertex-image-download" href={`${video}?download=1`} download><Download size={15} />영상 받기</a>{onLay ? <button className="secondary vertex-image-download" onClick={() => onLay(video, `AI 영상 ${formatTime(job.createdAt)}`)}><Layers size={15} />재생 위치에 얹기</button> : null}</> : null}
         {job.status === 'completed' && !video ? <p>생성 결과의 위치를 확인하지 못했습니다.</p> : null}
       </article>; })}
     </section>

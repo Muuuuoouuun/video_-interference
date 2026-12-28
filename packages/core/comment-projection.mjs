@@ -34,6 +34,17 @@ export function mapFrameBetweenVersions(from, to, frame) {
   return source === null ? null : frameAtSource(to, source);
 }
 
+/**
+ * The first frame still present at or after a cut-away source point, or null when nothing after it survived.
+ * For media laid over the timeline only; feedback anchors use mapFrameBetweenVersions and never move to another scene.
+ */
+export function nextSurvivingFrame(from, to, frame) {
+  if (!validVersion(from) || !validVersion(to) || from.assetId !== to.assetId) return null;
+  const source = sourceAtFrame(from, frame);
+  if (source === null) return null;
+  return frameAtSource(to, source) ?? to.timelineMap.find(item => item.sourceIn >= source)?.outputIn ?? null;
+}
+
 function sourceRanges(comment) {
   if (!Array.isArray(comment.sourceRanges) || !comment.sourceRanges.length || comment.sourceRanges.some(range => !range || !Number.isInteger(range.frameIn) || !Number.isInteger(range.frameOut) || range.frameIn < 0 || range.frameOut <= range.frameIn)) return null;
   const sorted = comment.sourceRanges.map(range => ({ ...range })).sort((a, b) => a.frameIn - b.frameIn);

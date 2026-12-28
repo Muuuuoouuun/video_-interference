@@ -17,6 +17,7 @@ export function openStore(storageRoot) {
       const version = data.state.versions.find(v => v.id === job.versionId);
       if (version) version.status = 'failed';
     }
+    if (data.state.clipRender?.status === 'running') Object.assign(data.state.clipRender, { status: 'failed', error: '앱 재시작으로 영상 만들기가 중단됐습니다. 다시 실행해 주세요.' });
     save();
   }
   return { data, save, close: () => db.close() };

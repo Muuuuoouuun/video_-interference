@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { ffmpegPath, probe, renderVideo, run } from '../apps/worker/engine.mjs';
+import { mixClipAudio, prepareClipMedia } from '../apps/worker/timeline-clips.mjs';
+
+const work = await mkdtemp(join(tmpdir(), 'video-interference-clips-')), rate = 48000;
+const ffmpeg = args => run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...args]);
+const at = name => join(work, name);
+// Six blue seconds with a quiet 300 Hz tone, and an insert whose brightness counts its own frames.
+await Promise.all([
+  ffmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=30:d=6', '-f', 'lavfi', '-i', 'aevalsrc=0.2*sin(2*PI*300*t)|0.2*sin(2*PI*300*t):s=48000:d=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', at('base.mp4')]),
+  ffmpeg(['-f', 'lavfi', '-i', "nullsrc=s=320x180:r=30:d=2,format=yuv420p,geq=lum='20+N*3':cb=128:cr=128", '-f', 'lavfi', '-i', 'aevalsrc=0.4*sin(2*PI*1500*t):s=48000:d=2', '-c:v', 'libx264', '-crf', '4', '-pix_fmt', 'yuv420p', '-c:a', 'aac', at('counter.mp4')]),
+  ffmpeg(['-f', 'lavfi', '-i', 'aevalsrc=if(lt(t\\,1)\\,0\\,0.4*sin(2*PI*1500*t)):s=44100:d=4', '-c:a', 'libmp3lame', '-b:a', '192k', at('song.mp3')]),
+]);
+const asset = { durationFrames: 180, fps: 30, width: 320, height: 180, hasAudio: true, audioOffsetSeconds: 0 };
+const clip = values => ({ id: 'clip', mediaId: 'media', name: '', mediaUrl: '', hasAudio: true, channels: 1, trimIn: 0, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0, ...(values.kind === 'video' ? { region: { x: 0, y: 0, w: 1, h: 1 } } : {}), ...values });
+
+async function pcm(path) {
+  const output = at(`${Math.random()}.pcm`);
+  await ffmpeg(['-i', path, '-map', '0:a:0', '-ac', '1', '-ar', String(rate), '-f', 's16le', output]);
+  return readFile(output);
+}
+/** Amplitude of one frequency between two times, so overlapping sounds are measured separately. */
+function level(buffer, frequency, start, end) {
+  let re = 0, im = 0, count = 0;
+  for (let sample = Math.round(start * rate); sample < Math.round(end * rate); sample++, count++) { const value = buffer.readInt16LE(sample * 2) / 32768, angle = 2 * Math.PI * frequency * sample / rate; re += value * Math.cos(angle); im += value * Math.sin(angle); }
+  return 2 * Math.hypot(re, im) / count;
+}
+async function frames(path, numbers) {
+  const directory = at(`${Math.random()}`); await (await import('node:fs/promises')).mkdir(directory);
+  await ffmpeg(['-i', path, '-vf', `select='${numbers.map(number => `eq(n\\,${number})`).join('+')}'`, '-fps_mode', 'passthrough', join(directory, '%d.png')]);
+  return Promise.all(numbers.map(async (_, index) => { const { data, info } = await sharp(join(directory, `${index + 1}.png`)).removeAlpha().raw().toBuffer({ resolveWithObject: true }); return (x, y) => [...data.subarray((y * info.width + x) * 3, (y * info.width + x) * 3 + 3)]; }));
+}
+const near = (actual, expected, tolerance, message) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, got ${actual}`);
+const isBlue = ([red, green, blue]) => blue > 180 && red < 60 && green < 60;
+const videoPackets = async path => run(ffmpegPath, ['-v', 'error', '-i', path, '-map', '0:v:0', '-c', 'copy', '-f', 'streamhash', '-']);
+
+test('browser-ready files are used as uploaded; others get a local copy the browser can play', async () => {
+  await Promise.all([ffmpeg(['-i', at('counter.mp4'), '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', at('old.avi')]), ffmpeg(['-i', at('song.mp3'), '-c:a', 'aac', at('song.m4a')]), ffmpeg(['-f', 'lavfi', '-i', 'color=s=64x64:d=1', '-frames:v', '1', at('still.png')])]);
+  const prepare = (name, id) => prepareClipMedia({ uploadPath: at(name), directory: work, id });
+  const direct = await prepare('counter.mp4', 'direct');
+  assert.deepEqual({ kind: direct.kind, prepared: direct.prepared, path: direct.path, durationFrames: direct.durationFrames, hasAudio: direct.hasAudio, width: direct.width }, { kind: 'video', prepared: 'original', path: at('counter.mp4'), durationFrames: 60, hasAudio: true, width: 320 });
+  assert.equal((await prepare('song.m4a', 'm4a')).prepared, 'original');
+  const song = await prepare('song.mp3', 'song'), stream = (await probe(song.path)).streams[0];
+  assert.deepEqual([song.kind, song.prepared, song.mimeType, stream.codec_name, stream.sample_rate], ['audio', 'converted', 'audio/wav', 'pcm_s16le', '48000']); near(song.durationFrames, 120, 2, 'song length');
+  const converted = await prepare('old.avi', 'old'), picture = (await probe(converted.path)).streams[0];
+  assert.deepEqual([converted.prepared, picture.codec_name, picture.pix_fmt, converted.durationFrames], ['converted', 'h264', 'yuv420p', 60]);
+  await assert.rejects(prepareClipMedia({ uploadPath: new URL(import.meta.url).pathname, directory: work, id: 'text' }), error => error.status === 400);
+});
+
+test('sound clips export without touching the picture, at the previewed place and level', async () => {
+  const song = await prepareClipMedia({ uploadPath: at('song.mp3'), directory: work, id: 'mix' }), outputPath = at('mixed.mp4');
+  // The song is silent for its first second, so 30 skipped frames put the first tone exactly at 2 s.
+  await mixClipAudio({ asset, versionPath: at('base.mp4'), durationFrames: 180, outputPath, clips: [clip({ kind: 'audio', path: song.path, channels: song.channels, frameIn: 60, frameOut: 120, trimIn: 30, volume: 0.5, originalVolume: 0.25, fadeOut: 30 })] });
+  assert.equal(await videoPackets(outputPath), await videoPackets(at('base.mp4')), 'every encoded picture is byte-identical');
+  const sound = await pcm(outputPath);
+  near(level(sound, 1500, 1, 1.9), 0, 0.003, 'before the clip'); near(level(sound, 1500, 2.1, 2.9), 0.2, 0.012, 'clip at 50%');
+  near(level(sound, 1500, 3.45, 3.55), 0.1, 0.012, 'half way through the fade'); near(level(sound, 1500, 4.1, 5.9), 0, 0.003, 'after the clip');
+  near(level(sound, 300, 0.2, 1.9), 0.2, 0.01, 'original before'); near(level(sound, 300, 2.1, 3.9), 0.05, 0.006, 'original lowered to 25%'); near(level(sound, 300, 4.1, 5.8), 0.2, 0.01, 'original restored');
+  const onset = Array.from({ length: 200 }, (_, index) => 1.95 + index * 0.0005).find(time => level(sound, 1500, time, time + 0.004) > 0.05);
+  near(onset, 2, 0.012, 'the clip starts on its frame');
+  const audio = (await probe(outputPath)).streams.find(stream => stream.codec_type === 'audio'); near(Number(audio.duration), 6, 0.03, 'sound length');
+});
+
+test('a version without sound still gets the music', async () => {
+  await ffmpeg(['-i', at('base.mp4'), '-an', '-c:v', 'copy', at('silent.mp4')]);
+  const song = await prepareClipMedia({ uploadPath: at('song.mp3'), directory: work, id: 'silent' });
+  await mixClipAudio({ asset, versionPath: at('silent.mp4'), durationFrames: 180, outputPath: at('scored.mp4'), clips: [clip({ kind: 'audio', path: song.path, channels: song.channels, frameIn: 0, frameOut: 118 })] });
+  const sound = await pcm(at('scored.mp4')); near(level(sound, 1500, 1.2, 3.8), 0.4, 0.02, 'music level'); near(level(sound, 1500, 4.2, 5.8), 0, 0.003, 'silence after');
+});
+
+test('video clips cover exactly their frames, show the trimmed content and respect their place', async () => {
+  const outputPath = at('covered.mp4');
+  await renderVideo({ asset, sourcePath: at('base.mp4'), ops: [], outputPath, workingDirectory: at('covered'), clips: [
+    clip({ kind: 'video', path: at('counter.mp4'), frameIn: 45, frameOut: 75, trimIn: 20, volume: 1 }),
+    clip({ kind: 'video', path: at('counter.mp4'), frameIn: 100, frameOut: 140, hasAudio: false, region: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } }),
+  ] });
+  const [before, first, middle, last, after, corner] = await frames(outputPath, [44, 45, 60, 74, 75, 120]);
+  assert.ok(isBlue(before(160, 90)), `frame 44 is still the original: ${before(160, 90)}`); assert.ok(isBlue(after(160, 90)), `frame 75 is the original again: ${after(160, 90)}`);
+  // Limited-range luma 20+3N shown as full-range grey; one source frame is about 3.5 levels.
+  const grey = number => (20 + number * 3 - 16) * 255 / 219;
+  for (const [pixel, number] of [[first, 20], [middle, 35], [last, 49]]) near(pixel(160, 90)[1], grey(number), 1.7, `source frame ${number}`);
+  assert.ok(isBlue(corner(60, 40)), 'the original stays visible beside a small clip'); near(corner(240, 135)[1], grey(20), 1.7, 'the small clip sits bottom right');
+  const sound = await pcm(outputPath); near(level(sound, 1500, 1.6, 2.4), 0.4, 0.02, 'the clip brings its own sound'); near(level(sound, 1500, 3.4, 4.6), 0, 0.003, 'a silent clip adds none');
+});
+
+test('clips land on the edited timeline, after cuts', async () => {
+  const outputPath = at('cut.mp4'), ops = [{ id: 'cut', type: 'cut', sourceRanges: [{ frameIn: 30, frameOut: 90 }], params: {} }];
+  const result = await renderVideo({ asset, sourcePath: at('base.mp4'), ops, outputPath, workingDirectory: at('cut'), clips: [clip({ kind: 'video', path: at('counter.mp4'), frameIn: 60, frameOut: 90 })] });
+  assert.equal(result.durationFrames, 120);
+  const [before, first] = await frames(outputPath, [59, 60]); assert.ok(isBlue(before(160, 90))); near(first(160, 90)[1], (20 - 16) * 255 / 219, 1.7, 'first clip frame');
+});
+
+test.after(() => rm(work, { recursive: true, force: true }));

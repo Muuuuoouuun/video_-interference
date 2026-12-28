@@ -1,0 +1,54 @@
+/* Laid music and video: the picture over the version's video, bars under the filmstrip, one settings row. */
+.vi-clip-stage { position: absolute; overflow: hidden; pointer-events: none; }
+.vi-clip-stage > video { position: absolute; display: block; object-fit: contain; visibility: hidden; }
+.vi-clip-unblock { position: absolute; left: 50%; bottom: 14px; z-index: 9; transform: translateX(-50%); max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border: 1px solid #414950; border-radius: 6px; background: rgb(20 24 28 / 94%); color: #eef1f3; font-size: 12px; }
+button.vi-clip-unblock { cursor: pointer; }
+.vi-clip-drop { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--accent); border-radius: 6px; background: rgb(20 24 28 / 72%); color: #fff; font-size: 12px; pointer-events: none; }
+.vi-clip-drop strong { font-size: 16px; font-variant-numeric: tabular-nums; }
+
+.vi-review-toolbar .vi-clip-add { padding: 0 9px; white-space: nowrap; font-size: 12px; }
+@container (max-width: 620px) { .vi-review-toolbar .vi-clip-add { width: 28px; padding: 0; } .vi-review-toolbar .vi-clip-add > span { display: none; } }
+
+.vi-clip-lanes { position: relative; max-height: var(--vi-clip-lanes, none); padding-top: 2px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+.vi-clip-lane { position: relative; height: 26px; }
+.vi-clip-lane::before { content: ''; position: absolute; inset: 2px 0 0; border-radius: 4px; background: var(--surface-muted); }
+.vi-clip { position: absolute; top: 2px; bottom: 0; display: flex; align-items: center; gap: 5px; min-width: 6px; padding: 0 10px; overflow: hidden; border: 1px solid var(--clip-line); border-radius: 4px; background: var(--clip-fill); color: var(--clip-ink); font-size: 11px; cursor: grab; touch-action: none; user-select: none; }
+.vi-clip[data-kind="audio"] { --clip-line: #8fc7b6; --clip-fill: #dff2ec; --clip-ink: #0d5c49; }
+.vi-clip[data-kind="video"] { --clip-line: #a9b6d8; --clip-fill: #e4e9f6; --clip-ink: #2f4478; }
+.vi-clip:hover { border-color: var(--clip-ink); }
+.vi-clip[data-selected="true"] { z-index: 2; border-color: var(--clip-ink); box-shadow: inset 0 0 0 1px var(--clip-ink); }
+.vi-clip[data-dragging="true"] { z-index: 3; cursor: grabbing; font-variant-numeric: tabular-nums; }
+.vi-clip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vi-clip > svg { flex-shrink: 0; }
+.vi-clip-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vi-clip > i { position: absolute; top: 0; bottom: 0; width: 8px; max-width: 34%; cursor: ew-resize; }
+.vi-clip > i[data-edge="start"] { left: 0; }
+.vi-clip > i[data-edge="end"] { right: 0; }
+.vi-clip > i::after { content: ''; position: absolute; top: 6px; bottom: 6px; left: 3px; width: 2px; border-radius: 1px; background: var(--clip-ink); opacity: 0; }
+.vi-clip:hover > i::after, .vi-clip[data-selected="true"] > i::after { opacity: .55; }
+.vi-timeline-seek-surface[data-disabled="true"] .vi-clip { cursor: default; opacity: .7; }
+
+/* The playhead and its time run through the lanes. */
+.vi-workspace:not([data-timeline-compact="true"]) .vi-timeline > .vi-playhead { height: calc(100% + 7px + var(--vi-clip-lanes, 0px)); }
+.vi-workspace[data-timeline-simple="true"] .vi-timeline > .vi-playhead { height: max(43px, calc(100% + 7px + var(--vi-clip-lanes, 0px))); }
+
+.vi-clip-bar { display: flex; align-items: flex-start; gap: 12px; min-height: 36px; padding: 4px 0 0; font-size: 12px; color: var(--text-secondary); }
+.vi-clip-status, .vi-clip-settings { display: flex; align-items: center; flex: 1 1 0; gap: 8px 12px; min-width: 0; min-height: 28px; }
+.vi-clip-settings { flex-wrap: wrap; row-gap: 2px; }
+.vi-clip-status > strong, .vi-clip-title { flex: 0 1 auto; min-width: 64px; max-width: 170px; overflow: hidden; color: var(--text); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.vi-clip-status > span { min-width: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.vi-clip-silent { flex-shrink: 0; color: var(--muted); }
+.vi-clip-field { display: inline-flex; align-items: center; flex-shrink: 0; gap: 5px; white-space: nowrap; }
+.vi-clip-field > span { color: var(--muted); font-size: 11px; }
+.vi-clip-field input[type="range"] { width: 64px; margin: 0; accent-color: var(--accent); }
+.vi-clip-field output { min-width: 32px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.vi-clip-field select { height: 26px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 11px; }
+.vi-clip-actions { display: inline-flex; flex-shrink: 0; gap: 2px; }
+.vi-clip-bar button, .vi-clip-export > a { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; white-space: nowrap; text-decoration: none; cursor: pointer; }
+.vi-clip-bar button:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
+.vi-clip-bar button:disabled { opacity: .4; cursor: default; }
+.vi-clip-bar button:focus-visible, .vi-clip-export > a:focus-visible, .vi-clip-field :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.vi-clip-export { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; margin-left: auto; }
+.vi-clip-export > span { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.vi-clip-export > button { border-color: var(--border-strong); background: var(--surface); }
+.vi-clip-export > a { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
