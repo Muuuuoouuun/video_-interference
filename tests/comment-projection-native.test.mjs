@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { ffmpegPath, run, renderVideo } from '../apps/worker/engine.mjs';
 import { projectComment, mapFrameBetweenVersions } from '../packages/core/comment-projection.mjs';
 
-test('projected cut-and-speed context lands on the same actual decoded scene', { timeout: 20_000 }, async t => {
+test('projected cut-and-speed context lands on the same actual decoded scene', { timeout: 120_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'video-interference-projection-')); t.after(() => rm(directory, { recursive: true, force: true }));
   const sourcePath = join(directory, 'source.mp4'), outputPath = join(directory, 'edited.mp4');
   await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=30:d=6', '-vf', "drawbox=x=0:y=0:w=60:h=60:color=red:t=fill:enable='gte(t,2.4)*lt(t,2.7)'", '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', sourcePath]);

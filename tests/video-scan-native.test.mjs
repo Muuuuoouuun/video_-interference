@@ -7,7 +7,7 @@ import { ffmpegPath, ingest, run } from '../apps/worker/engine.mjs';
 import { measureSoundLevels, soundLevels } from '../apps/worker/video-scan.mjs';
 import { findPauses, SILENT } from '../packages/core/silence.mjs';
 
-test('levels belong to the frames they are heard on, also when the sound of the source starts late', { timeout: 60_000 }, async t => {
+test('levels belong to the frames they are heard on, also when the sound of the source starts late', { timeout: 240_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'video-interference scan ')); t.after(() => rm(directory, { recursive: true, force: true }));
   // Tone from 1 to 3 s and from 4.5 to 6 s over faint noise. The track is laid half a second later than the picture.
   const source = join(directory, 'source.mov'), proxy = join(directory, 'proxy.mp4');

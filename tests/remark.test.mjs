@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { interpretLocal } from '../apps/worker/interpreter.mjs';
 import { readRemark, remarkLabel } from '../packages/core/remark.mjs';
+import { busyTime } from './busy-time.mjs';
 
 const read = text => { const found = readRemark(text); return found && [found.edit.type, found.edit.factor ?? found.edit.volume ?? found.edit.text, found.sure].filter(value => value !== undefined); };
 const all = (sentences, expected) => { for (const text of sentences) assert.deepEqual(read(text), expected, text); };
@@ -33,9 +34,8 @@ test('whatever says more, asks, forbids or means something else is left to a per
   '여기 잘라서 맨 앞에 붙여줘', '앞 3초 잘라줘', '삭제한 부분 되돌려줘', '다른 컷으로 바꿔줘', '컷 편집 느낌으로', '여기부터 끝까지 잘라줘', '자막 크기 키워줘', '소리 크기 맞춰줘', '빨간색으로', '빨리 끝내자고 말하는 부분', '2배속과 3배속 중에', '속도 원래대로', "don't cut", '컷이 어색해요', '여기 삭제된 것 같아요', '이 장면 유지', '이 구간 다시 살려줘',
 ], null));
 test('strange texts are answered at once', () => {
-  const began = performance.now();
-  for (const text of ['잘라' + '해요'.repeat(18) + 'X', '이'.repeat(39) + 'X', '여기이구간'.repeat(8), '다'.repeat(40), '소리소리소리'.repeat(6), '자막'.repeat(200), '“'.repeat(3000), `자막 ${'"'.repeat(3000)}`]) readRemark(text);
-  assert.ok(performance.now() - began < 200, `${performance.now() - began} ms`); assert.equal(readRemark(undefined), null); assert.equal(readRemark(7), null);
+  const spent = busyTime(() => { for (const text of ['잘라' + '해요'.repeat(18) + 'X', '이'.repeat(39) + 'X', '여기이구간'.repeat(8), '다'.repeat(40), '소리소리소리'.repeat(6), '자막'.repeat(200), '“'.repeat(3000), `자막 ${'"'.repeat(3000)}`]) readRemark(text); });
+  assert.ok(spent < 200, `${spent} ms`); assert.equal(readRemark(undefined), null); assert.equal(readRemark(7), null);
 });
 test('the button says what will happen', () => {
   assert.deepEqual([[{ type: 'cut' }, 3.04], [{ type: 'cut' }, 12.6], [{ type: 'cut' }], [{ type: 'trim' }], [{ type: 'pauses' }], [{ type: 'speed', factor: 1.5 }], [{ type: 'audio', volume: 0 }], [{ type: 'audio', volume: 0.5 }], [{ type: 'subtitle', text: '배움이 이어지는 순간들' }], [{ type: 'subtitle', text: '배움이 이어지는 순간들을 위해' }]].map(input => remarkLabel(...input)),

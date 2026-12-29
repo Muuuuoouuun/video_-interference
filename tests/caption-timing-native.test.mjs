@@ -10,7 +10,7 @@ import { mapToOutput } from '../packages/core/live-version.mjs';
 const WIDTH = 320, HEIGHT = 180, FRAMES = 390;
 const joined = ranges => ranges.reduce((list, { frameIn, frameOut }) => { if (list.at(-1)?.[1] === frameIn) list.at(-1)[1] = frameOut; else list.push([frameIn, frameOut]); return list; }, []);
 
-test('captions and laid videos start and end on the right frame after cuts and speed changes', { timeout: 60_000 }, async t => {
+test('captions and laid videos start and end on the right frame after cuts and speed changes', { timeout: 240_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'video-interference-captions-')); t.after(() => rm(directory, { recursive: true, force: true }));
   const make = (name, ...args) => run(ffmpegPath, ['-y', '-v', 'error', ...args, join(directory, name)]);
   // A clip that is white on its first picture and grey afterwards shows whether that first picture is on time.

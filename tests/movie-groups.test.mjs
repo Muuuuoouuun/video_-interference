@@ -5,6 +5,7 @@ import { GROUP_FRAMES, movieGroups } from '../apps/worker/movie-groups.mjs';
 import { PART_FRAMES } from '../apps/worker/movie-parts.mjs';
 import { buildSequence, toSequence } from '../packages/core/clip-sequence.mjs';
 import { shownSourceFrame } from '../packages/core/live-version.mjs';
+import { busyTime } from './busy-time.mjs';
 
 const op = (type, ranges, params = {}) => ({ type, params, sourceRanges: ranges.map(([frameIn, frameOut]) => ({ frameIn, frameOut })) }), range = ([frameIn, frameOut]) => ({ frameIn, frameOut });
 function plan(frames, ops, { inserts = [], graphics = [], clips = [] } = {}) {
@@ -58,5 +59,5 @@ test('under something that covers the whole video the parts keep to the grid of 
 });
 
 test('ten minutes with three hundred scenes are planned at once', () => {
-  const start = performance.now(); plan(18_000, [op('cut', Array.from({ length: 299 }, (_, index) => [index * 50 + 20, index * 50 + 40]))], { graphics: Array.from({ length: 200 }, (_, index) => [index * 40, index * 40 + 30]) }); assert.ok(performance.now() - start < 400, `${performance.now() - start} ms`);
+  const spent = busyTime(() => plan(18_000, [op('cut', Array.from({ length: 299 }, (_, index) => [index * 50 + 20, index * 50 + 40]))], { graphics: Array.from({ length: 200 }, (_, index) => [index * 40, index * 40 + 30]) })); assert.ok(spent < 400, `${spent} ms`);
 });

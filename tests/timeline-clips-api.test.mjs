@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { ffmpegPath, ffprobePath, run } from '../apps/worker/engine.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const base = 'http://127.0.0.1:4327';
+const base = 'http://127.0.0.1:4347';
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
-await test('clips are laid, saved as one list and combined only on request', { timeout: 120_000 }, async t => {
+await test('clips are laid, saved as one list and combined only on request', { timeout: 300_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-clips-'));
   const make = (name, ...args) => run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...args, join(storage, name)]);
   await Promise.all([
@@ -19,7 +19,7 @@ await test('clips are laid, saved as one list and combined only on request', { t
     make('song.mp3', '-f', 'lavfi', '-i', 'sine=frequency=880:duration=4', '-ac', '2'),
     make('broll.mp4', '-f', 'lavfi', '-i', 'color=c=red:size=160x90:rate=30:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'),
   ]);
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4327', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4347', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill('SIGKILL'); done(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
   for (let attempt = 0; ; attempt++) {

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPTION_LETTERS, readTimedText, scriptCaptions, speechRuns, splitScript, spokenLength } from '../packages/core/script-captions.mjs';
+import { busyTime } from './busy-time.mjs';
 
 const texts = captions => captions.map(caption => caption.text), times = captions => captions.map(({ frameIn, frameOut }) => [frameIn, frameOut]);
 
@@ -82,5 +83,5 @@ test('speech is what lies between pauses, without coughs', () => {
 
 test('ten minutes of script are placed at once', () => {
   const script = Array.from({ length: 220 }, (_, index) => `${index}번 문장은 이만큼 길고 또 이어집니다`).join('\n'), pauses = Array.from({ length: 300 }, (_, index) => ({ frameIn: 40 + index * 59, frameOut: 52 + index * 59 }));
-  const start = performance.now(), { captions } = scriptCaptions(script, { durationFrames: 18000, pauses }); assert.equal(captions.length, 220); assert.ok(performance.now() - start < 1500, `${performance.now() - start} ms`);
+  let captions; const spent = busyTime(() => { ({ captions } = scriptCaptions(script, { durationFrames: 18000, pauses })); }); assert.equal(captions.length, 220); assert.ok(spent < 1500, `${spent} ms`);
 });

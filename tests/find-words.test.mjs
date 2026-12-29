@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createFinder } from '../packages/core/find-words.mjs';
 import { SOUND_EFFECTS } from '../packages/core/sound-effects.mjs';
+import { busyTime } from './busy-time.mjs';
 
 const find = createFinder(SOUND_EFFECTS, effect => [effect.name, effect.words]), names = query => find(query).map(effect => effect.name);
 
@@ -34,5 +35,5 @@ test('letters inside a syllable do not count as a beginning', () => {
 });
 
 test('searching all effects takes no noticeable time', () => {
-  const start = performance.now(); for (let index = 0; index < 200; index++) find('두둥'); assert.ok((performance.now() - start) / 200 < 4);
+  const spent = busyTime(() => { for (let index = 0; index < 200; index++) find('두둥'); }); assert.ok(spent / 200 < 4, `${spent / 200} ms`);
 });

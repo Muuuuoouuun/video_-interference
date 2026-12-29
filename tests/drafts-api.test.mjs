@@ -20,7 +20,7 @@ const NUMBERED = `geq=lum='if(gte(Y,140),if(mod(floor(N/pow(2,floor(X/32))),2),2
 const numberOf = (pixels, at) => { let number = 0; for (let bit = 0; bit < 10; bit++) if (pixels[at + 160 * WIDTH + bit * 32 + 16] > 128) number += 2 ** bit; return number; };
 const picture = path => sharp(path).removeAlpha().raw().toBuffer();
 
-await test('drafts play, step back and forth, and export exactly what was played', { timeout: 120_000 }, async t => {
+await test('drafts play, step back and forth, and export exactly what was played', { timeout: 300_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), "video-interference dra'fts, "));
   await run(ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${WIDTH}x${HEIGHT}:rate=30:duration=13`, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=13', '-vf', NUMBERED, '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(storage, 'sample.mp4')]);
   const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4341', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });

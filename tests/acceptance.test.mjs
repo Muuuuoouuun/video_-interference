@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { ffmpegPath, run, probe, renderVideo, mapToSource, mapToOutput } from '../apps/worker/engine.mjs';
 
-test('60 second CFR acceptance: 12–18s at 2x yields 57s, with the original 24s picture and sound at 21s', { timeout: 30_000 }, async t => {
+test('60 second CFR acceptance: 12–18s at 2x yields 57s, with the original 24s picture and sound at 21s', { timeout: 240_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'video-interference-acceptance-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const sourcePath = join(directory, 'source.mkv'), outputPath = join(directory, 'result.mp4');

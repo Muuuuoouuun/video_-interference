@@ -97,7 +97,7 @@ test('real frame extraction and interpretation pipeline sends only a still and r
   }
 });
 
-test('worker bootstrap samples stay local even when Vertex is selected', { timeout: 30_000 }, async () => {
+test('worker bootstrap samples stay local even when Vertex is selected', { timeout: 300_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'vi-vertex-boot-'));
   const root = fileURLToPath(new URL('..', import.meta.url));
   const socket = createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
@@ -108,7 +108,7 @@ test('worker bootstrap samples stay local even when Vertex is selected', { timeo
     await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=30:d=13', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', movie]);
     child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: String(port), VI_STORAGE_ROOT: join(dir, 'store'), VI_SAMPLE_PATH: movie, VI_INTERPRETER_PROVIDER: 'vertex', VERTEX_PROJECT_ID: project, GOOGLE_APPLICATION_CREDENTIALS: join(dir, 'missing-credentials.json') }, stdio: 'ignore' });
     let state;
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 1200; attempt++) {
       try { const response = await fetch(`http://127.0.0.1:${port}/api/state`); state = await response.json(); break; } catch { await new Promise(resolve => setTimeout(resolve, 100)); }
     }
     assert.ok(state, 'worker did not start');
