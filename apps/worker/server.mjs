@@ -28,6 +28,7 @@ import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../pac
 import { createDraftEditor } from './drafts.mjs';
 import { versionPicture } from './version-picture.mjs';
 import { findDraft } from '../../packages/core/drafts.mjs';
+import { CAPTION_LOOKS, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN } from '../../packages/core/caption.mjs';
 import { readEditPlan } from '../../packages/core/edit-plan.mjs';
 import { createVertexImageJobs } from './vertex-image-jobs.mjs';
 import { createVertexAudioJobs } from './vertex-audio-jobs.mjs';
@@ -342,7 +343,7 @@ function restoreComment(comment, workspace) {
 
 function validateOpParameters(op, value, contextComment = data.state.comments.find(c => c.id === op.commentId)) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('편집 값 형식이 유효하지 않습니다.');
-  const allowed = { cut: [], trim: [], speed: ['factor'], subtitle: ['text', 'kind', 'color'], overlay: ['text', 'kind', 'assetRef', 'color', 'drawings'], audio: ['volume'], note: [] }[op.type];
+  const allowed = { cut: [], trim: [], speed: ['factor'], subtitle: ['text', 'kind', 'color', 'size', 'look'], overlay: ['text', 'kind', 'assetRef', 'color', 'drawings', 'size', 'look'], audio: ['volume'], note: [] }[op.type];
   if (Object.keys(value).some(key => !allowed.includes(key))) throw fail('지원하지 않는 편집 값입니다.');
   const params = { ...op.params, ...value };
   if (op.type === 'speed' && (!Number.isFinite(params.factor) || params.factor < 0.25 || params.factor > 4)) throw fail('배속은 원본 기준 0.25~4배 사이로 지정해 주세요.');
@@ -352,6 +353,8 @@ function validateOpParameters(op, value, contextComment = data.state.comments.fi
     params.text = params.text.trim();
   }
   if (params.color !== undefined && !/^#[a-f\d]{6}$/i.test(params.color)) throw fail('그래픽 색상 형식이 유효하지 않습니다.');
+  if (params.size !== undefined && !(Number.isFinite(params.size) && params.size >= CAPTION_SIZE_MIN && params.size <= CAPTION_SIZE_MAX)) throw fail(`글자 크기는 ${CAPTION_SIZE_MIN}~${CAPTION_SIZE_MAX}배 사이로 지정해 주세요.`);
+  if (params.look !== undefined && !CAPTION_LOOKS.includes(params.look)) throw fail('글자 모양이 유효하지 않습니다.');
   if (op.type === 'subtitle' && params.kind !== 'text') throw fail('자막은 텍스트 종류만 지원합니다.');
   if (op.type === 'overlay') {
     if (!['image', 'text', 'box', 'drawing'].includes(params.kind)) throw fail('그래픽 종류가 유효하지 않습니다.');

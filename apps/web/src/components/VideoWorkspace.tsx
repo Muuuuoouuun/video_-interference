@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useImperativeHandle, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, Ref } from 'react';
-import { Bookmark, ChevronDown, ChevronUp, Hand, Maximize, Minimize, Minus, MessageSquarePlus, Music, Pause, Pencil, Play, Plus, Repeat2, SkipBack, SkipForward, Volume2, VolumeX, X, Repeat1 } from 'lucide-react';
-import type { Asset, Attachment, Comment, Drawing, ReviewMarker, Version } from '../../../../packages/core/types';
-import { adjacentMarkerFrame, markerAt, markerLoopRange } from '../../../../packages/core/review-markers.mjs';
+import { Bookmark, ChevronDown, ChevronUp, Columns2, Hand, Maximize, Minimize, Minus, MessageSquarePlus, Music, Pause, Pencil, Play, Plus, Repeat2, SkipBack, SkipForward, Volume2, VolumeX, X, Repeat1 } from 'lucide-react';
+import type { Asset, Attachment, Comment, Drawing, ReviewMarker, SourceRange, Version } from '../../../../packages/core/types';
+import { adjacentMarkerFrame, markerAt, markerLoopRange, placeMarkers } from '../../../../packages/core/review-markers.mjs';
 import { mapFrameBetweenVersions, projectComment } from '../../../../packages/core/comment-projection.mjs';
+import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
+import { isShownAt } from '../../../../packages/core/live-version.mjs';
+import { jointSide } from '../../../../packages/core/edit-timeline.mjs';
 import { createRangePlaybackController } from '../../../../packages/core/range-playback.mjs';
 import type { PlaybackCommand } from '../../../../packages/core/range-playback.mjs';
 import { createTimelineRangeGesture, markTimelineRange } from '../../../../packages/core/timeline-range.mjs';
@@ -18,6 +21,7 @@ import { OverlayEditor } from './OverlayEditor';
 import { ImagePlacementOverlay } from './ImagePlacementOverlay';
 import type { ImageOverlayPreview } from './ImagePlacementOverlay';
 import { TimelineFilmstrip } from './TimelineFilmstrip';
+import { VersionVideo } from './VersionVideo';
 import { TimelineMarkers, TimelineReviewMarkers, TimelineSavedRanges, type FeedbackMarker } from './TimelineMarkers';
 import { TimelineSelection } from './TimelineSelection';
 import { TimelineDetails } from './TimelineDetails';
@@ -26,7 +30,13 @@ import { ClipPlayer, type ClipStage } from './ClipPlayer';
 import { ClipLanes, InsertBlocks } from './ClipLanes';
 import { ClipBar } from './ClipBar';
 import { useClipShortcuts } from './useClipShortcuts';
+import { EditLanes, JointMarks, type JointDraft } from './EditLanes';
+import { EditInspector, EditTools, inspects } from './EditTools';
+import { CaptionLayer } from './CaptionLayer';
+import { useQuickEdit, type EditUndo } from './useQuickEdit';
 import type { ClipWorkspace } from '../useTimelineClips';
+import type { DraftWorkspace } from '../useDrafts';
+import { versionName } from '../editLabels';
 import { VerticalWorkspaceLayout } from './VerticalWorkspaceLayout';
 import { usePreviewViewport } from './usePreviewViewport';
 import { TimecodeSeek, type TimecodeSeekHandle } from './TimecodeSeek';
@@ -44,6 +54,10 @@ const EMPTY_MARKERS: ReviewMarker[] = [];
 const EMPTY_CLIPS: ResolvedClip[] = [];
 /** Matches TimelineClips.css: one lane, its gap, and the settings row. More lanes than this scroll. */
 const CLIP_LANE_HEIGHT = 26, CLIP_BAR_HEIGHT = 36, CLIP_VISIBLE_LANES = 4;
+/** Matches EditLanes.css. */
+const EDIT_LANE_HEIGHT = 22, EDIT_VISIBLE_LANES = 4;
+/** Rows this high fit under the scenes without making the dock taller. */
+const DOCK_ROOM = 26;
 /**
  * The version's video starts unheard a little before an insert ends, so the scene behind it follows without a pause.
  * How long a start takes depends on the computer, so every handover measures it for the next one.
@@ -70,6 +84,8 @@ export interface VideoWorkspaceHandle {
   pauseAndReadFrame: () => number;
   /** The same moment on the joined timeline, where clips are placed. */
   pauseAndReadPosition: () => number;
+  /** Chooses an edit of the draft and brings its scene on screen. */
+  openEdit: (key: string) => void;
 }
 
 export interface VideoWorkspaceProps {
@@ -96,6 +112,8 @@ export interface VideoWorkspaceProps {
   onDrawingsChange: (drawings: Drawing[]) => void;
   onCompose: () => void;
   compareVersion?: Version | null;
+  /** Shows or hides the version to compare with; missing when there is none. */
+  onToggleCompare?: () => void;
   onInsertDrawings?: () => void;
   onDrawingCreate?: (frame: number) => void;
   imageOverlay?: ImageOverlayPreview | null;
@@ -112,23 +130,29 @@ export interface VideoWorkspaceProps {
   onLoopMarkers?: (range: Range) => boolean;
   /** Music and video laid over the timeline, played live without rendering. */
   clips?: ClipWorkspace;
+  /** Quick edits of the version on screen, played live without rendering. */
+  drafts?: DraftWorkspace;
+  /** Undo and redo of everything on the timeline: edits and clips. */
+  history?: EditUndo;
 }
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-export function VideoWorkspace({ version, versions, asset, comments, attachments = EMPTY_ATTACHMENTS, reviewMarkers = EMPTY_MARKERS, onToggleMarker, onLoopMarkers, selectedCommentId, selectedRangeIndex = 0, currentFrame, focusFrameToken, playbackRef, onFrameChange, range, rangeAvailable = true, rangeActive = true, onRangeClear, onRangeStart, canCompose = true, composeLabel = '선택 구간에 피드백', onRangeChange, drawings, onDrawingsChange, onCompose, compareVersion, onInsertDrawings, onDrawingCreate, imageOverlay, annotationsReadOnly = false, editingLocked = false, editingLockLabel, annotationFrame, drawingHistoryKey, onDrawingHistoryChange, onSelectComment, clips }: VideoWorkspaceProps) {
+export function VideoWorkspace({ version, versions, asset, comments, attachments = EMPTY_ATTACHMENTS, reviewMarkers = EMPTY_MARKERS, onToggleMarker, onLoopMarkers, selectedCommentId, selectedRangeIndex = 0, currentFrame, focusFrameToken, playbackRef, onFrameChange, range, rangeAvailable = true, rangeActive = true, onRangeClear, onRangeStart, canCompose = true, composeLabel = '선택 구간에 피드백', onRangeChange, drawings, onDrawingsChange, onCompose, compareVersion, onToggleCompare, onInsertDrawings, onDrawingCreate, imageOverlay, annotationsReadOnly = false, editingLocked = false, editingLockLabel, annotationFrame, drawingHistoryKey, onDrawingHistoryChange, onSelectComment, clips, drafts, history }: VideoWorkspaceProps) {
+  // Every edit makes a new version. What belongs to the draft as a whole stays mounted through it.
+  const viewKey = version.draftId ?? version.id;
   const [compactTimeline, setCompactTimeline] = useState(readCompactTimeline);
   const [simpleTimeline, setSimpleTimeline] = useState(readSimpleTimeline);
   const [compactToolsOpen, setCompactToolsOpen] = useState(false);
   const timelineContentId = useId();
   const drawingToolsId = useId();
   const toolsToggleRef = useRef<HTMLButtonElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<TimelineMedia>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const timecodeRef = useRef<TimecodeSeekHandle>(null);
-  const compareRef = useRef<HTMLVideoElement>(null);
+  const compareRef = useRef<TimelineMedia>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
@@ -275,7 +299,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
   const isRunning = useCallback(() => playback.playingRequested, [playback]);
 
   const pauseVideo = useCallback(() => applyPlayback(playback.requestPause()), [applyPlayback, playback]);
-  const preview = usePreviewViewport(surfaceRef, videoRect, version.id, pauseVideo);
+  const preview = usePreviewViewport(surfaceRef, videoRect, asset.id, pauseVideo);
   const toggleFullscreen = useCallback(async () => {
     try {
       if (document.fullscreenElement === workspaceRef.current) await document.exitFullscreen();
@@ -313,15 +337,15 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     return next;
   }, [clock, pauseVideo, playback, publishFrame]);
   const pauseAndReadPosition = useCallback(() => { pauseAndReadFrame(); return readPosition(); }, [pauseAndReadFrame, readPosition]);
-  useImperativeHandle(playbackRef, () => ({ pauseAndReadFrame, pauseAndReadPosition }), [pauseAndReadFrame, pauseAndReadPosition]);
 
   useLayoutEffect(() => {
-    applyPlayback(playback.configure({ versionId: version.id, durationFrames, frameIn: safeIn, frameOut: safeOut, loop: loopRange, rangeAvailable: hasActiveRange, locked: editingLocked }));
+    applyPlayback(playback.configure({ versionId: asset.id, durationFrames, frameIn: safeIn, frameOut: safeOut, loop: loopRange, rangeAvailable: hasActiveRange, locked: editingLocked }));
     samplePlayback();
-  }, [applyPlayback, playback, version.id, durationFrames, safeIn, safeOut, loopRange, hasActiveRange, editingLocked, samplePlayback]);
+  }, [applyPlayback, playback, asset.id, durationFrames, safeIn, safeOut, loopRange, hasActiveRange, editingLocked, samplePlayback]);
 
   useLayoutEffect(() => {
-    setLoopRange(false); setMediaReady(false);
+    // The steps of a draft and its original share one file, which is loaded already.
+    setMediaReady((videoRef.current?.readyState ?? 0) >= 2);
     clock.seek(currentFrameRef.current); setInsertPoint(null);
     pauseVideo(); lastEmittedFrame.current = null;
     setMediaError(false); setPlayError('');
@@ -470,7 +494,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     else if (focusFrame !== undefined) actions.seekFrame(focusFrame);
   }, [commentsById]);
 
-  const versionMarkers = useMemo(() => reviewMarkers.filter(marker => marker.versionId === version.id), [reviewMarkers, version.id]);
+  const versionMarkers = useMemo(() => placeMarkers(reviewMarkers, versions, version), [reviewMarkers, versions, version]);
   const markerHere = Boolean(markerAt(versionMarkers, frame));
   const markerLoop = onLoopMarkers ? markerLoopRange(versionMarkers, frame, durationFrames) : null;
   const markerLoopActive = Boolean(markerLoop && loopRange && hasActiveRange && safeIn === markerLoop.in && safeOut === markerLoop.out);
@@ -544,9 +568,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     const video = videoRef.current;
     if (!video || !playing) return;
     let disposed = false, handle: number | null = null;
-    // The version's video presents no frames while an insert covers it, so then the display's own rhythm drives this.
-    const nativeFrames = !sequence.gaps.length && typeof video.requestVideoFrameCallback === 'function';
-    const stopped = () => disposed || !playback.playingRequested || nativeFrames && video.paused;
+    const stopped = () => disposed || !playback.playingRequested;
     // App state follows timeupdate (~4/s); the playhead and timecode follow every presented frame without a React render.
     const tick = () => {
       handle = null;
@@ -559,12 +581,12 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     };
     const schedule = () => {
       if (stopped()) return;
-      handle = nativeFrames ? video.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+      handle = requestAnimationFrame(tick);
     };
     schedule();
     return () => {
       disposed = true;
-      if (handle !== null) { if (nativeFrames) video.cancelVideoFrameCallback(handle); else cancelAnimationFrame(handle); }
+      if (handle !== null) cancelAnimationFrame(handle);
     };
   }, [playing, version.id, version.mediaUrl, clock, insertOffset, playback, samplePlayback, sequence, shownFrames]);
 
@@ -572,7 +594,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
   const clipLaneCount = useMemo(() => draggedClipId ? null : layoutClipLanes(laneClips).length, [laneClips, draggedClipId]);
   const clipLanes = useRef(0);
   if (clipLaneCount !== null) clipLanes.current = Math.min(CLIP_VISIBLE_LANES, clipLaneCount);
-  const clipRows = Boolean(clips && (clips.items.length || clips.uploading || clips.onUndo));
+  const clipRows = Boolean(clips && (clips.items.length || clips.uploading));
   const clipLanesHeight = clipLanes.current ? clipLanes.current * CLIP_LANE_HEIGHT + 2 : 0;
   const draftClip = useCallback((id: string, change: ClipChange | null) => setClipDraft(change ? { id, ...change } : null), []);
   const changeClip = (id: string, { patch, beside }: ClipChange) => { setClipDraft(null); clips?.onChange(id, onThisVersion(patch), beside); };
@@ -584,6 +606,58 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     if (start !== clip.frameIn) changeClip(id, { patch: anchorInSequence(sequence, start), beside: null });
   };
   useClipShortcuts(clips, { disabled: editingLocked, readPosition, onNudge: nudgeClip });
+
+  const editRange = useMemo<SourceRange | null>(() => hasActiveRange ? { frameIn: safeIn, frameOut: safeOut } : null, [hasActiveRange, safeIn, safeOut]);
+  const inserts = useMemo(() => sequence.gaps.map(gap => gap.at), [sequence]);
+  const quick = useQuickEdit({ drafts, history, version, asset, frame, range: editRange, commentId: annotationsReadOnly ? selectedCommentId : null, inserts, locked: editingLocked || mediaError, readFrame: pauseAndReadFrame });
+  const [editDraft, setEditDraft] = useState<{ id: string; span: SourceRange } | null>(null);
+  const [jointDraft, setJointDraft] = useState<JointDraft | null>(null);
+  /** A trimmed joint keeps its last picture on screen until the edit is in. */
+  const trimming = useRef(false);
+  const editLanesHeight = quick.lanes.length ? Math.min(EDIT_VISIBLE_LANES, quick.lanes.length) * EDIT_LANE_HEIGHT + 2 : 0;
+  const lanesHeight = editLanesHeight + clipLanesHeight;
+  // One thing is chosen at a time, so Delete never means two of them.
+  const selectClip = useCallback((id: string | null) => { if (id) drafts?.onSelect(null); clips?.onSelect(id); }, [clips?.onSelect, drafts?.onSelect]);
+  const editActions = { selectClip, quick, frame, durationFrames, seekFrame };
+  const editActionsRef = useRef(editActions);
+  editActionsRef.current = editActions;
+  const selectEdit = useCallback((key: string) => { editActionsRef.current.selectClip(null); editActionsRef.current.quick.onSelect(key); }, []);
+  /** An edit that is out of sight comes on screen, so its values can be seen changing. */
+  const openEdit = useCallback((key: string) => {
+    const { quick, seekFrame } = editActionsRef.current, edit = drafts?.edits.find(item => item.key === key), here = pauseAndReadFrame();
+    selectEdit(key);
+    if (!edit) return;
+    if (edit.type === 'cut' || edit.type === 'trim') seekFrame(quick.joints.find(item => item.edit?.key === key)?.joint.at ?? edit.at);
+    else if (edit.ranges.length && !isShownAt(edit.ranges, here)) seekFrame(edit.ranges[0].frameIn);
+  }, [drafts?.edits, pauseAndReadFrame, selectEdit]);
+  useImperativeHandle(playbackRef, () => ({ pauseAndReadFrame, pauseAndReadPosition, openEdit }), [pauseAndReadFrame, pauseAndReadPosition, openEdit]);
+  const openJoint = useCallback((key: string, at: number) => { selectEdit(key); editActionsRef.current.seekFrame(at); }, [selectEdit]);
+  const trimJoint = useCallback<typeof quick.onTrim>(async (...change) => {
+    trimming.current = true;
+    const done = await editActionsRef.current.quick.onTrim(...change);
+    trimming.current = false;
+    if (!done) videoRef.current?.peek?.(null);
+    return done;
+  }, []);
+  // While the side of a cut is pulled, the video shows the last or first picture that would stay.
+  useEffect(() => {
+    const moving = jointDraft && quick.joints.find(item => item.edit?.key === jointDraft.key && item.joint.at === jointDraft.at)?.joint;
+    if (moving && jointDraft) videoRef.current?.peek?.(Math.max(0, jointSide(moving, jointDraft.edge, jointDraft.frames, version) - (jointDraft.edge === 'start' ? 1 : 0)));
+    else if (!trimming.current) videoRef.current?.peek?.(null);
+  }, [jointDraft]);
+  useEffect(() => { setEditDraft(null); setJointDraft(null); }, [version.id]);
+  const editPoints = useMemo(() => [frame, ...quick.parts, ...clipSnapFrames], [frame, quick.parts, clipSnapFrames]);
+  const caption = quick.caption.open, captionShown = Boolean(caption && !playing && !insertHere && !compareVersion && (caption.id === null || isShownAt(caption.ranges, frame)));
+  const picture = useMemo(() => ({ width: asset.width, height: asset.height }), [asset.width, asset.height]);
+  /** A press on the video chooses the caption under it, or leaves the chosen edit; otherwise it plays and pauses. */
+  const pressPicture = (point: { x: number; y: number }) => {
+    const x = point.x * asset.width, y = point.y * asset.height;
+    const under = playing || insertHere || !drafts || editingLocked ? undefined : version.graphics?.filter(item => isShownAt(item.ranges, frame) && x >= item.x && x < item.x + item.w && y >= item.y && y < item.y + item.h).at(-1);
+    const edit = under && drafts?.edits.find(item => item.id === under.opId && item.type === 'subtitle');
+    if (edit) selectEdit(edit.key);
+    else if (inspects(quick)) quick.caption.onClose();
+    else togglePlayback();
+  };
   useEffect(() => { setClipDraft(null); setClipDrop(null); }, [version.id]);
   function chooseClipFiles() { clipFrameRef.current = pauseAndReadPosition(); clipFileRef.current?.click(); }
   /**
@@ -611,8 +685,8 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
     const here = pauseAndReadFrame();
     // Over an insert the scene in front of it is the last one before OUT.
     const next = markTimelineRange({ edge, frame: edge === 'out' && clock.gap ? Math.max(0, clock.gap.at - 1) : here, durationFrames, range: { in: safeIn, out: safeOut }, active: hasActiveRange });
-    if (next) onRangeChange(next);
-  }, [clock, editingLocked, annotationsReadOnly, pauseAndReadFrame, durationFrames, safeIn, safeOut, hasActiveRange, onRangeChange]);
+    if (next) { drafts?.onSelect(null); onRangeChange(next); }
+  }, [clock, drafts?.onSelect, editingLocked, annotationsReadOnly, pauseAndReadFrame, durationFrames, safeIn, safeOut, hasActiveRange, onRangeChange]);
   const keyboardActions = { readPosition, seekPosition, togglePlayback, markRange, onCompose: composeFromViewer, editingLocked, annotationsReadOnly: annotationsReadOnly || editingLocked, lastPosition: sequence.frames - 1, stepPlaybackRate, toggleFullscreen, previewZoom: preview.zoom, previewReset: preview.reset, toggleHand: preview.toggleHand, timecodeRef, toggleMarker, seekMarker };
   const keyboardActionsRef = useRef(keyboardActions);
   keyboardActionsRef.current = keyboardActions;
@@ -722,6 +796,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
   function startRange() {
     if (editingLocked || annotationsReadOnly) return;
     const current = pauseAndReadFrame();
+    drafts?.onSelect(null);
     if (onRangeStart) onRangeStart();
     else {
       const next = markTimelineRange({ edge: 'in', frame: current, durationFrames, range, active: false });
@@ -754,27 +829,28 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
 
   return (
     <section ref={workspaceRef} className="vi-workspace" data-timeline-compact={compactTimeline} data-timeline-simple={simpleTimeline && !compactTimeline} aria-label="영상과 시간별 피드백 작업 공간" {...clipDropEvents}>
-      <VerticalWorkspaceLayout compact={compactTimeline} simple={simpleTimeline} extraHeight={clipRows ? clipLanesHeight + CLIP_BAR_HEIGHT : 0} viewer={<div className={`vi-viewer${compareVersion ? ' vi-viewer-comparing' : ''}`}>
+      <VerticalWorkspaceLayout compact={compactTimeline} simple={simpleTimeline} extraHeight={Math.max(clipRows ? clipLanesHeight + CLIP_BAR_HEIGHT : 0, lanesHeight + (clipRows ? CLIP_BAR_HEIGHT : 0) - DOCK_ROOM)} viewer={<div className={`vi-viewer${compareVersion ? ' vi-viewer-comparing' : ''}`}>
         <div className={`vi-video-surface${preview.hand && preview.rect.zoom > 1 ? ' vi-hand-mode' : ''}${preview.panning ? ' vi-panning' : ''}`} ref={surfaceRef} {...preview.events}>
-          <video ref={videoRef} style={overlayStyle} muted={muted} src={version.mediaUrl} poster={version.thumbnailUrl || asset.thumbnailUrl} preload="metadata" playsInline
+          <VersionVideo playerRef={videoRef} version={version} asset={asset} frame={frame} style={overlayStyle} muted={muted} label={`${versionName(version)} 영상`} hiddenEditId={captionShown ? caption?.id ?? undefined : undefined}
             onLoadedMetadata={() => { const video = videoRef.current; if (video) { video.currentTime = frameSeconds(currentFrameRef.current); video.playbackRate = playbackRate; } measureVideo(); }}
             onLoadedData={() => setMediaReady(true)} onCanPlay={() => setMediaReady(true)}
             onTimeUpdate={() => samplePlayback(true)} onSeeked={() => { playback.observeSeeked(); samplePlayback(true); }}
             onPlay={() => { if (!playback.playingRequested) pauseVideo(); else setPlaying(true); }}
             onPause={() => { const state = mediaState(); if (!state.paused || playback.playingRequested && (state.ended ? stepSequence() : clock.gap)) return; setPlaying(false); applyPlayback(playback.observePause(state)); }}
             onEnded={() => { if (!mediaState().ended || clock.gap) return; setPlaying(false); samplePlayback(true); }}
-            onError={() => { pauseVideo(); setMediaReady(false); setMediaError(true); }} onClick={togglePlayback} aria-label={`v${version.number} 영상`} />
+            onError={() => { pauseVideo(); setMediaReady(false); setMediaError(true); }} onClick={pressPicture}/>
           {laidClips.length ? <ClipPlayer videoRef={videoRef} stageRef={stageRef} clock={clock} isRunning={isRunning} onInsertTime={sampleInsert} clips={laidClips} position={position} muted={muted} style={overlayStyle}/> : null}
-          <OverlayEditor drawings={drawings} currentFrame={frame} fallbackFrame={annotationFrame} onFrameSelect={seekFrame} onChange={onDrawingsChange} viewport={preview.rect} enabled={!playing && !imageOverlay && !insertHere} disabledLabel={playing ? undefined : ''} blocked={Boolean(imageOverlay) || editingLocked} blockedLabel={imageOverlay ? '이미지 배치 중' : editingLockLabel ?? '피드백 저장·녹음·첨부 중'} readOnly={annotationsReadOnly} onToolSelect={beginDrawing} onPause={pauseVideo} onBackgroundClick={togglePlayback} toolbarHost={overlayToolbarHost} toolsHost={compactTimeline ? null : overlayToolsHost} resetKey={drawingHistoryKey ?? `${version.id}:draft`} onHistoryChange={onDrawingHistoryChange} onInsertDrawings={onInsertDrawings} onCreate={onDrawingCreate} />
+          <OverlayEditor drawings={drawings} currentFrame={frame} fallbackFrame={annotationFrame} onFrameSelect={seekFrame} onChange={onDrawingsChange} viewport={preview.rect} enabled={!playing && !imageOverlay && !insertHere} disabledLabel={playing ? undefined : ''} blocked={Boolean(imageOverlay) || editingLocked} blockedLabel={imageOverlay ? '이미지 배치 중' : editingLockLabel ?? '피드백 저장·녹음·첨부 중'} readOnly={annotationsReadOnly} onToolSelect={beginDrawing} onPause={pauseVideo} onBackgroundClick={pressPicture} toolbarHost={overlayToolbarHost} toolsHost={compactTimeline ? null : overlayToolsHost} resetKey={drawingHistoryKey ?? `${version.id}:draft`} onHistoryChange={onDrawingHistoryChange} onInsertDrawings={onInsertDrawings} onCreate={onDrawingCreate} />
+          {caption && captionShown ? <CaptionLayer caption={caption} editor={quick.caption} picture={picture} style={overlayStyle} disabled={quick.disabled} onPress={quick.onEditCaption}/> : null}
           {imageOverlay && !insertHere ? <div className="vi-image-placement-layer" style={overlayStyle}><ImagePlacementOverlay key={imageOverlay.id} preview={imageOverlay} onEditStart={pauseVideo} /></div> : null}
-          {compareVersion ? <span className="vi-viewer-label">v{version.number} · 현재 버전</span> : null}
+          {compareVersion ? <span className="vi-viewer-label">{versionName(version)} · 지금 보는 버전</span> : null}
           {clipDrop !== null ? <div className="vi-clip-drop" role="status"><strong>{dropCut ? `${timecode(dropCut.startFrame)}에 끼워 넣기` : `${positionLabel(clipDrop.position)}에 얹기`}</strong><span>{dropCut ? '뒤 장면이 그만큼 밀려납니다. 아래 줄에 놓으면 덮어 얹습니다.' : '음악·영상 파일을 놓으면 렌더 없이 바로 재생됩니다. 영상을 장면 줄에 놓으면 사이에 끼워집니다.'}</span></div> : null}
           {mediaError ? <div className="vi-media-error">영상을 불러오지 못했습니다.<span>영상 파일과 로컬 서버 연결을 확인하세요.</span></div> : null}
         </div>
         {compareVersion ? <div className="vi-compare-surface">
-          <video ref={compareRef} src={compareVersion.mediaUrl} poster={compareVersion.thumbnailUrl || asset.thumbnailUrl} preload="metadata" muted playsInline aria-label={`비교 버전 v${compareVersion.number}`}
+          <VersionVideo playerRef={compareRef} version={compareVersion} asset={asset} frame={comparisonFrame ?? undefined} muted label={`비교 버전 ${versionName(compareVersion)}`} style={{ '--vi-aspect': `${asset.width} / ${asset.height}`, '--vi-ratio': asset.width / asset.height } as CSSProperties}
             onLoadedMetadata={() => { if (compareRef.current && comparisonFrame !== null) compareRef.current.currentTime = frameSeconds(comparisonFrame); }} />
-          <span className="vi-viewer-label">v{compareVersion.number} · {compareVersion.label}</span>
+          <span className="vi-viewer-label">{versionName(compareVersion)} · 비교</span>
           {comparisonFrame === null ? <div className="vi-compare-gap">이 원본 구간은 비교 버전에 없습니다.</div> : null}
           <span className="vi-compare-note">원본 위치에 대응하는 프레임 참조</span>
         </div> : null}
@@ -783,6 +859,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
           <button className="vi-view-fit" onClick={preview.reset} aria-label="영상 화면에 맞추기" title="화면 맞춤 (0) · 보기 확대는 출력에 적용되지 않습니다">{preview.rect.zoom === 1 ? '맞춤' : `${Math.round(preview.rect.zoom * 100)}%`}</button>
           <button className="vi-view-button" disabled={preview.rect.zoom >= 4} onClick={() => preview.zoom(1)} aria-label="영상 확대" title={`확대 (+) · ${MOD} + 휠`}><Plus size={16}/></button>
           <button className="vi-view-button" onClick={() => setMuted(value => !value)} aria-pressed={muted} aria-label={muted ? '영상 소리 켜기' : '영상 음소거'} title="보기용 음소거 (M)">{muted ? <VolumeX size={16}/> : <Volume2 size={16}/>}</button>
+          {onToggleCompare ? <button className="vi-view-button" onClick={onToggleCompare} aria-pressed={Boolean(compareVersion)} aria-label="편집 전후 비교" title="편집 전과 나란히 보기"><Columns2 size={16}/></button> : null}
           <button className="vi-view-button" onClick={() => void toggleFullscreen()} aria-label={fullscreen ? '전체 화면 종료' : '영상 전체 화면'} title="전체 화면 (F) · Esc 종료">{fullscreen ? <Minimize size={16}/> : <Maximize size={16}/>}</button>
         </div>
       </div>}>
@@ -793,7 +870,7 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
           <button className="vi-play-button" disabled={editingLocked || mediaError || !mediaReady} onClick={togglePlayback} aria-label={playing ? '일시 정지' : '영상 재생'} title={mediaReady ? '재생 / 일시 정지 (Space)' : '영상을 불러오는 중'}>{playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" />}</button>
           <button className="vi-icon-button" disabled={editingLocked || mediaError} onClick={() => seekPosition(position - 1)} aria-label="이전 프레임" title="이전 프레임 (←)"><SkipBack size={18} fill="currentColor" /></button>
           <button className="vi-icon-button" disabled={editingLocked || mediaError} onClick={() => seekPosition(position + 1)} aria-label="다음 프레임" title="다음 프레임 (→)"><SkipForward size={18} fill="currentColor" /></button>
-          <TimecodeSeek key={version.id} frame={frame} offset={insertHere ? position - insertHere.start : null} durationFrames={durationFrames} addedFrames={sequence.frames - durationFrames} locked={editingLocked || mediaError} onReadFrame={pauseAndReadFrame} onSeek={seekFrame} controlRef={timecodeRef}/>
+          <TimecodeSeek key={viewKey} frame={frame} offset={insertHere ? position - insertHere.start : null} durationFrames={durationFrames} addedFrames={sequence.frames - durationFrames} locked={editingLocked || mediaError} onReadFrame={pauseAndReadFrame} onSeek={seekFrame} controlRef={timecodeRef}/>
         </div>
         <div className="vi-player-tools">
           {hasActiveRange ? <button className={`vi-loop-button${loopRange && hasActiveRange ? ' active' : ''}`} disabled={!hasActiveRange || editingLocked || mediaError} aria-pressed={loopRange && hasActiveRange} onClick={() => setLoopRange(enabled => !enabled)} title={hasActiveRange ? '보기용 IN–OUT 반복. 재생 버튼을 누르면 구간 밖에서는 IN부터 시작하며, 멈춘 상태에서는 자동 재생하지 않습니다.' : '구간을 지정하면 반복 재생할 수 있습니다.'}><Repeat2 size={15} /><span className="vi-tool-label">구간 반복</span></button> : null}
@@ -825,14 +902,15 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
       <div id={drawingToolsId} className="vi-overlay-controls" ref={setOverlayToolbarHost} hidden={compactTimeline && !compactToolsOpen}/>
       {playError ? <p className="vi-inline-error" role="alert">{playError}</p> : null}
 
-      <div className="vi-timeline-area" style={clipLanesHeight && !compactTimeline ? { '--vi-clip-lanes': `${clipLanesHeight}px` } as CSSProperties : undefined}>
-        <TimelineSeekSurface key={version.id} compact={compactTimeline} durationFrames={shownFrames} frame={position} disabled={editingLocked} labels={labels} label={positionLabel} onSeek={seekTimeline}>
-        <TimelineMarkers key={version.id} markers={markers} axis={axis} selectedId={selectedCommentId} disabled={editingLocked} onSelect={selectMarker}/>
+      <div className="vi-timeline-area" style={lanesHeight && !compactTimeline ? { '--vi-lanes': `${lanesHeight}px`, '--vi-clip-lanes': `${clipLanesHeight}px`, '--vi-edit-lanes': `${editLanesHeight}px` } as CSSProperties : undefined}>
+        <TimelineSeekSurface compact={compactTimeline} durationFrames={shownFrames} frame={position} disabled={editingLocked} labels={labels} label={positionLabel} onSeek={seekTimeline}>
+        <TimelineMarkers key={viewKey} markers={markers} axis={axis} selectedId={selectedCommentId} disabled={editingLocked} onSelect={selectMarker}/>
         <div className="vi-timeline" ref={timelineRef} data-feedback-category={selectedCategory}>
-          <TimelineFilmstrip version={version} axis={axis} enabled={!compactTimeline && !simpleTimeline} />
+          <TimelineFilmstrip version={version} asset={asset} axis={axis} enabled={!compactTimeline && !simpleTimeline} />
           <TimelineSavedRanges markers={markers} axis={axis} activeKey={hasActiveRange && annotationsReadOnly && selectedCommentId ? `${selectedCommentId}-${selectedRangeIndex}` : null}/>
           {hasActiveRange ? <div className="vi-range-selection" data-readonly={annotationsReadOnly} style={axisSpan(axis, safeIn, safeOut)} /> : null}
-          {clips && sequence.gaps.length ? <InsertBlocks clips={laidClips} media={clips.media} selectedId={clips.selectedId} draggingId={draggedClipId} axis={axis} position={position} snapFrames={clipSnapFrames} disabled={editingLocked} onSelect={clips.onSelect} onDraft={draftClip} onChange={changeClip} onSeek={seekPosition}/> : null}
+          {clips && sequence.gaps.length ? <InsertBlocks clips={laidClips} media={clips.media} selectedId={clips.selectedId} draggingId={draggedClipId} axis={axis} position={position} snapFrames={clipSnapFrames} disabled={editingLocked} onSelect={selectClip} onDraft={draftClip} onChange={changeClip} onSeek={seekPosition}/> : null}
+          {quick.joints.length ? <JointMarks joints={quick.joints} parts={quick.parts} version={version} axis={axis} selectedKey={quick.selected?.key ?? null} draft={jointDraft} disabled={quick.disabled} onSelect={openJoint} onDraft={setJointDraft} onTrim={trimJoint}/> : null}
           {dropLine !== null ? <span className="vi-clip-drop-line" data-insert={Boolean(dropCut)} aria-hidden="true" style={{ left: axisPercent(axis, dropLine) }}/> : null}
           <TimelineReviewMarkers markers={versionMarkers} axis={axis} activeFrame={markerHere ? frame : null} disabled={editingLocked} onSeek={seekMarkerFrame} onRemove={removeMarker}/>
           <div ref={playheadRef} className="vi-playhead" style={{ left: axisPercent(axis, position) }}><span /></div>
@@ -841,12 +919,14 @@ export function VideoWorkspace({ version, versions, asset, comments, attachments
           <button disabled={editingLocked} className="vi-range-handle vi-range-out" style={{ left: axisPercent(axis, endToSequence(sequence, safeOut)) }} role="slider" aria-label="구간 끝 OUT" aria-valuemin={safeIn + 1} aria-valuemax={durationFrames} aria-valuenow={safeOut} aria-valuetext={`${timecode(safeOut)}, ${safeOut} 프레임`} title="OUT · 드래그 또는 방향키로 조절"
             onPointerDown={(event) => dragTimeline(event, 'out')} onPointerMove={updateTimeline} onPointerUp={finishTimelineDrag} onPointerCancel={endTimelineDrag} onLostPointerCapture={endTimelineDrag} onKeyDown={(event) => rangeKey(event, 'out')} /> </> : null}
         </div>
-        {clips && laneClips.length && !compactTimeline ? <ClipLanes label={boundaryLabel} clips={laidClips} media={clips.media} selectedId={clips.selectedId} draggingId={draggedClipId} axis={axis} position={position} snapFrames={clipSnapFrames} disabled={editingLocked} onSelect={clips.onSelect} onDraft={draftClip} onChange={changeClip}/> : null}
+        {quick.lanes.length && !compactTimeline ? <EditLanes lanes={quick.lanes} axis={axis} selectedKey={quick.selected?.key ?? null} draft={editDraft} points={editPoints} durationFrames={durationFrames} disabled={quick.disabled} onSelect={selectEdit} onOpen={openEdit} onDraft={setEditDraft} onMove={quick.onMove}/> : null}
+        {clips && laneClips.length && !compactTimeline ? <ClipLanes label={boundaryLabel} clips={laidClips} media={clips.media} selectedId={clips.selectedId} draggingId={draggedClipId} axis={axis} position={position} snapFrames={clipSnapFrames} disabled={editingLocked} onSelect={selectClip} onDraft={draftClip} onChange={changeClip}/> : null}
         </TimelineSeekSurface>
         <div id={timelineContentId} hidden={compactTimeline}>
         {clips && clipRows ? <ClipBar clips={clips} resolved={laidClips} position={position} frameAspect={asset.width / asset.height} disabled={editingLocked} onDraft={draftClip} onCommitDraft={() => { if (clipDraft) changeClip(clipDraft.id, clipDraft); }}/> : null}
-        <TimelineSelection key={`${version.id}:${selectedCommentId ?? 'draft'}`} frame={frame} frameIn={safeIn} frameOut={safeOut} durationFrames={durationFrames} active={hasActiveRange} available={rangeAvailable} readOnly={annotationsReadOnly} locked={editingLocked} mediaError={mediaError} onChange={onRangeChange} onMark={markRange} onStart={startRange} onClear={onRangeClear ? clearRange : undefined} note={insertHere ? `끼워 넣은 영상 위 · 피드백은 ${timecode(frame)} 장면에 남습니다.` : undefined}
-          trailing={<button type="button" className="vi-compose-button" disabled={editingLocked || !canCompose} onClick={() => void composeFromViewer()} title={`${composeLabel} (C)`} aria-keyshortcuts="C"><Plus size={15} aria-hidden="true"/><span>{composeLabel}</span><kbd aria-hidden="true">C</kbd></button>}/>
+        <div className="vi-selection-row"><TimelineSelection key={selectedCommentId ?? 'draft'} frame={frame} frameIn={safeIn} frameOut={safeOut} durationFrames={durationFrames} active={hasActiveRange} available={rangeAvailable} readOnly={annotationsReadOnly} locked={editingLocked} mediaError={mediaError} onChange={onRangeChange} onMark={markRange} onStart={startRange} onClear={onRangeClear ? clearRange : undefined} note={insertHere ? `끼워 넣은 영상 위 · 피드백은 ${timecode(frame)} 장면에 남습니다.` : undefined}
+          tools={drafts ? <EditTools quick={quick}/> : null} inspector={drafts && inspects(quick) ? <EditInspector quick={quick}/> : null}
+          trailing={<button type="button" className="vi-compose-button" disabled={editingLocked || !canCompose} onClick={() => void composeFromViewer()} title={`${composeLabel} (C)`} aria-keyshortcuts="C"><Plus size={15} aria-hidden="true"/><span>{composeLabel}</span><kbd aria-hidden="true">C</kbd></button>}/></div>
         {!compactTimeline && !simpleTimeline ? <TimelineDetails comments={comments} versions={versions} version={version} axis={axis} attachments={attachments} selectedId={selectedCommentId} selectedRangeIndex={selectedRangeIndex} disabled={editingLocked} onSelect={selectDetail}/> : null}
         </div>
       </div>

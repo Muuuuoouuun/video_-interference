@@ -4,6 +4,7 @@ import { CLIP_LIMIT, clipSequence, clipSignature, createClipPlacement, insertCha
 import { anchorInSequence, anchorToSequence, insertPlace } from '../../../packages/core/clip-sequence.mjs';
 import { api, isAbortError, upload } from './api';
 import { time } from './format';
+import type { EditHistory } from './useDrafts';
 
 const HISTORY_LIMIT = 50;
 /** Adding at the very end would leave nothing to see or hear, so the clip starts at the beginning instead. */
@@ -40,8 +41,8 @@ export interface ClipWorkspace {
   onRemove: (id: string) => void;
   onSplit: (id: string, position: number) => void;
   onDuplicate: (id: string, position: number) => void;
-  onUndo?: () => void;
-  onRedo?: () => void;
+  /** Earlier and undone lists, with the time of each change. */
+  history: EditHistory;
   onRender: () => void;
   onCancelRender: () => void;
 }
@@ -64,10 +65,10 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploading, setUploading] = useState<ClipUpload | null>(null);
   const [render, setRender] = useState<ClipRender | null>(null);
-  const [history, setHistory] = useState({ undo: 0, redo: 0 });
+  const [history, setHistory] = useState<{ undo: number | null; redo: number | null; changedAt: number }>({ undo: null, redo: null, changedAt: 0 });
   const current = useRef(items), revision = useRef(-1), projectId = useRef<string | null>(null);
   const unsaved = useRef<TimelineClip[] | null>(null), saving = useRef<Promise<void> | null>(null);
-  const undoStack = useRef<TimelineClip[][]>([]), redoStack = useRef<TimelineClip[][]>([]);
+  const undoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]), redoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]);
   const uploadAbort = useRef<AbortController | null>(null);
 
   const media = useMemo(() => {
@@ -78,7 +79,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   latest.current = { data, version, media, reload, onError, onNotice };
 
   const show = useCallback((next: TimelineClip[]) => { current.current = next; setItems(next); }, []);
-  const countHistory = () => setHistory({ undo: undoStack.current.length, redo: redoStack.current.length });
+  const countHistory = (changed = false) => setHistory(before => ({ undo: undoStack.current.at(-1)?.at ?? null, redo: redoStack.current.at(-1)?.at ?? null, changedAt: changed ? Date.now() : before.changedAt }));
 
   // Server state is adopted only when it is newer than this list, so a slow refresh never rolls back an edit.
   useLayoutEffect(() => {
@@ -122,15 +123,15 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   }, []);
 
   const commit = useCallback((next: TimelineClip[]) => {
-    undoStack.current = [...undoStack.current.slice(1 - HISTORY_LIMIT), current.current]; redoStack.current = [];
-    countHistory(); show(next); unsaved.current = next; void flush();
+    undoStack.current = [...undoStack.current.slice(1 - HISTORY_LIMIT), { list: current.current, at: Date.now() }]; redoStack.current = [];
+    countHistory(true); show(next); unsaved.current = next; void flush();
   }, [flush, show]);
   const step = useCallback((from: typeof undoStack, to: typeof undoStack) => {
     const next = from.current.pop();
     if (!next) return;
-    to.current.push(current.current);
-    countHistory(); show(next); unsaved.current = next; void flush();
-    setSelectedId(id => next.some(item => item.id === id) ? id : null);
+    to.current.push({ list: current.current, at: Date.now() });
+    countHistory(); show(next.list); unsaved.current = next.list; void flush();
+    setSelectedId(id => next.list.some(item => item.id === id) ? id : null);
   }, [flush, show]);
 
   /** Runs an edit rule; an impossible value is reported instead of being applied. */
@@ -268,7 +269,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     items, media, selectedId, uploading, render, renderStale: Boolean(render && render.signature !== signature),
     onSelect: setSelectedId, onAddFiles: (files, position, insert = false) => void addFiles(files, position, insert), onCancelUpload: () => uploadAbort.current?.abort(),
     onChange: change, onToggleInsert: toggleInsert, onRemove: remove, onSplit: split, onDuplicate: duplicate,
-    onUndo: history.undo ? undo : undefined, onRedo: history.redo ? redo : undefined,
+    history: { undo: history.undo === null ? null : { at: history.undo, run: undo }, redo: history.redo === null ? null : { at: history.redo, run: redo }, changedAt: history.changedAt },
     onRender: () => void startRender(), onCancelRender: cancelRender,
   }), [items, media, selectedId, uploading, render, signature, history, addFiles, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
 }

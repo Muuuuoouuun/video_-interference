@@ -85,6 +85,13 @@ export function Composer({ range, currentFrame, drawingContextFrame, drawings, b
   const fallbackDrawingFrame = drawingContextFrame ?? currentFrame;
   const drawingGroups = useMemo(() => groupDrawings(drawings, fallbackDrawingFrame), [drawings, fallbackDrawingFrame]);
   useEffect(() => { onDraftChange?.(hasDraft); }, [hasDraft, onDraftChange]);
+  // What is typed goes along to another version. An empty composer offers what was left there.
+  const offeredFor = useRef(draftVersionId);
+  useEffect(() => {
+    if (offeredFor.current === draftVersionId) return;
+    offeredFor.current = draftVersionId;
+    setRecovery(hasDraft ? null : readStoredDraft(draftVersionId, durationFrames));
+  }, [draftVersionId]);
   const storedAnchor: ComposerDraftAnchor = { mode: displayPoint ? 'point' : 'range', in: displayedRange.in, out: displayedRange.out, contextFrame: displayedContextFrame };
   const storedDraft = draftVersionId ? encodeComposerDraft({ versionId: draftVersionId, text, sceneDescription, kind, category, anchor: storedAnchor, savedAt: null }) : null;
   useEffect(() => {

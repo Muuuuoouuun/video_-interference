@@ -5,6 +5,7 @@ import { mkdir, writeFile, access, stat, rename } from 'node:fs/promises';
 import { join, dirname, delimiter } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
+import { CAPTION_FONT, CAPTION_REGION, captionLayout, captionSvg } from '../../packages/core/caption.mjs';
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
 import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
 import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
@@ -168,7 +169,6 @@ function tempoChain(factor) {
   steps.push(factor);
   return steps.map(value => `atempo=${value}`).join(',');
 }
-const xml = text => String(text).replace(/[<>&"']/g, char => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[char]);
 const validColor = color => /^#[a-f\d]{6}$/i.test(color || '') ? color : '#DFFF00';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const exists = async path => { try { await access(path); return true; } catch { return false; } };
@@ -176,8 +176,9 @@ const exists = async path => { try { await access(path); return true; } catch { 
 export async function createGraphic(asset, op, directory, files = {}) {
   const sharp = (await import('sharp')).default;
   await mkdir(directory, { recursive: true });
-  const isDrawing = op.type === 'overlay' && op.params.kind === 'drawing';
-  const region = op.region || (op.type === 'subtitle' ? { x: 0.1, y: 0.78, w: 0.8, h: 0.15 } : { x: 0.12, y: 0.16, w: 0.76, h: 0.22 });
+  const isDrawing = op.type === 'overlay' && op.params.kind === 'drawing', isText = !['drawing', 'image', 'box'].includes(op.params.kind);
+  const region = op.region || (op.type === 'subtitle' ? CAPTION_REGION : { x: 0.12, y: 0.16, w: 0.76, h: 0.22 });
+  const caption = isText ? captionLayout({ text: op.params.text, size: op.params.size, region }, asset) : null;
   const width = isDrawing ? asset.width : Math.max(2, Math.round(region.w * asset.width)), height = isDrawing ? asset.height : Math.max(2, Math.round(region.h * asset.height));
   let imageMetadata;
   if (op.type === 'overlay' && op.params.kind === 'image') {
@@ -188,9 +189,9 @@ export async function createGraphic(asset, op, directory, files = {}) {
   const params = { ...op.params };
   if (isDrawing) assertStaticDrawingFrames(params.drawings);
   if (params.drawings) params.drawings = params.drawings.map(({ id, frame, ...geometry }) => geometry);
-  const key = digest({ renderer: 'graphics-v3', width: asset.width, height: asset.height, type: op.type, region: isDrawing ? null : region, params, imageMetadata });
+  const key = digest({ renderer: 'graphics-v4', width: asset.width, height: asset.height, type: op.type, region: isDrawing ? null : region, params, imageMetadata });
   const graphicPath = join(directory, `${key}.png`), tempPath = `${graphicPath}.${randomUUID()}.tmp`;
-  const placement = { path: graphicPath, x: isDrawing ? 0 : Math.round(region.x * asset.width), y: isDrawing ? 0 : Math.round(region.y * asset.height), key };
+  const placement = { path: graphicPath, x: isDrawing ? 0 : caption?.x ?? Math.round(region.x * asset.width), y: isDrawing ? 0 : caption?.y ?? Math.round(region.y * asset.height), key };
   if (await exists(graphicPath)) return { ...placement, cacheHit: true };
   if (op.type === 'overlay' && op.params.kind === 'image') {
     await sharp(imageMetadata.path).resize(width, height, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toFile(tempPath);
@@ -198,16 +199,9 @@ export async function createGraphic(asset, op, directory, files = {}) {
     if (!Array.isArray(op.params.drawings) || !op.params.drawings.length) throw new Error('영상에 넣을 드로잉이 필요합니다.');
     await sharp(Buffer.from(drawingsSvg(asset.width, asset.height, op.params.drawings))).png().toFile(tempPath);
   } else {
-    const text = String(op.params.text || '').slice(0, 300);
-    const fontSize = Math.max(16, Math.min(Math.round(asset.width * 0.031), Math.floor(height / 2.1)));
-    const maxChars = Math.max(6, Math.floor(width / (fontSize * 0.68)));
-    const lines = [];
-    for (const paragraph of text.split('\n')) for (let index = 0; index < paragraph.length; index += maxChars) lines.push(paragraph.slice(index, index + maxChars));
-    const visible = lines.slice(0, 3);
-    const textColor = op.params.color === undefined ? '#FFFFFF' : validColor(op.params.color);
-    const textNodes = visible.map((line, index) => `<text x="50%" y="${height / 2 + (index - (visible.length - 1) / 2) * fontSize * 1.2}" dominant-baseline="central" text-anchor="middle" font-family="Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif" font-weight="700" font-size="${fontSize}" fill="${textColor}">${xml(line)}</text>`).join('');
-    const body = op.params.kind === 'box' ? `<rect x="3" y="3" width="${width - 6}" height="${height - 6}" rx="10" fill="none" stroke="${validColor(op.params.color)}" stroke-width="6"/>` : `<rect width="100%" height="100%" rx="14" fill="#101014" fill-opacity="0.85"/>${textNodes}`;
-    await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${body}</svg>`)).png().toFile(tempPath);
+    const svg = caption ? captionSvg(caption, { color: op.params.color, look: op.params.look })
+      : `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect x="3" y="3" width="${width - 6}" height="${height - 6}" rx="10" fill="none" stroke="${validColor(op.params.color)}" stroke-width="6"/></svg>`;
+    await sharp(Buffer.from(svg)).png().toFile(tempPath);
   }
   await rename(tempPath, graphicPath);
   return { ...placement, cacheHit: false };
@@ -216,7 +210,7 @@ export async function createGraphic(asset, op, directory, files = {}) {
 /** Loading the image library and its fonts takes about a second, which the first caption should not have to wait for. */
 export async function warmGraphics() {
   const sharp = (await import('sharp')).default;
-  await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><text x="4" y="20" font-family="Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif" font-size="14">가a</text></svg>')).png().toBuffer();
+  await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><text x="4" y="20" font-family="${CAPTION_FONT}" font-size="14">가a</text></svg>`)).png().toBuffer();
 }
 
 async function batchGraphic(asset, group, directory) {

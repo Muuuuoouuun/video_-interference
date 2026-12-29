@@ -1,0 +1,9 @@
+/* The caption being written or changed, over the picture. */
+.vi-caption-layer { position: absolute; z-index: 6; pointer-events: none; }
+.vi-caption-box { position: absolute; pointer-events: auto; cursor: move; touch-action: none; user-select: none; border-radius: 4px; outline: 1.5px dashed #fff; outline-offset: 3px; box-shadow: 0 0 0 5px rgb(47 91 255 / 45%); }
+.vi-caption-box[data-moving="true"] { outline-style: solid; }
+.vi-caption-box[data-empty="true"] > svg { opacity: .55; }
+.vi-caption-box > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.vi-caption-guide { position: absolute; background: #ff4d8d; }
+.vi-caption-guide[data-axis="x"] { top: 0; bottom: 0; left: 50%; width: 1px; }
+.vi-caption-guide[data-axis="y"] { left: 0; right: 0; top: 50%; height: 1px; }

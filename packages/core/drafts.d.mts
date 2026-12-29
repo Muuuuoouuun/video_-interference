@@ -10,3 +10,4 @@ export function addStep(draft: Pick<Draft, 'steps' | 'head'>, versionId: string)
 export function anchoredVersions(state: Partial<AppState>): Set<string | undefined>;
 export function describeEdits(version: Version, ops: EditOp[]): DraftEdit[];
 export function dropCovered(ops: EditOp[], added: EditOp[]): EditOp[];
+export function dropNormal(ops: EditOp[]): EditOp[];

@@ -55,6 +55,10 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
   let ready = { run: -1, at: 0, lead: 0, rolling: false, started: 0, sent: 0 };
   /** The last picture is being put back after the end, which nobody outside asked for. */
   let settling = false;
+  /** Another picture of the file is on screen for a moment; the playhead has not moved. */
+  let peeking = false;
+  /** The element on screen and the time it was sent to, until it plays. Only a seek shows exactly that picture. */
+  let standing = { element: null, time: 0 };
   let startSeconds = TYPICAL_START, seekSeconds = TYPICAL_SEEK;
   let handle = null, timer = null, moving = null, watcher = null, shownFrame = -1;
 
@@ -199,28 +203,37 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
   }
 
   function go(seconds) {
-    held = clamp(seconds, 0, durationFrames / FPS); ended = false; waiting = false; settling = false;
+    held = clamp(seconds, 0, durationFrames / FPS); ended = false; waiting = false; settling = false; peeking = false;
     const element = screen(), frame = frameAt(held);
     run = Math.max(0, runs.findIndex(item => frame >= item.outputIn && frame < item.outputOut));
     if (!element || !runs.length || element.readyState < HAVE_METADATA) return;
     const other = behind();
     if (other) { if (!other.paused) other.pause(); other.dataset.front = 'false'; }
     dismiss(); ready = { ...ready, run: -1, rolling: false };
+    const target = sourcePosition(timeline, frame) / FPS + INSIDE_FRAME;
+    if (standing.element === element && standing.time === target && Math.abs(element.currentTime - target) < 0.0005) {
+      // On its way there already; asking again would only start the same search over.
+      if (element.seeking) { seeking = true; return; }
+      // There: a new edit around the same picture shows it at once.
+      if (element.readyState >= HAVE_CURRENT_DATA) { seeking = false; applySettings(); prepare(); report(); emit('seeking', 'seeked'); return; }
+    }
     seeking = true; emit('seeking');
-    element.currentTime = sourcePosition(timeline, frame) / FPS + INSIDE_FRAME;
+    send(element, target);
   }
+  function send(element, time) { standing = { element, time }; element.currentTime = time; }
 
   const handlers = {
     loadedmetadata() { if (runs.length) go(held); dispatch('loadedmetadata'); },
     seeked() {
       if (screen().seeking) return;
       if (settling) { settling = false; return; }
+      if (peeking) return;
       seeking = false; applySettings(); prepare();
       if (playing && screen().paused) void Promise.resolve(screen().play()).catch(() => {});
       report(); dispatch('seeked');
       if (playing) step();
     },
-    timeupdate() { if (seeking || settling) return; dispatch('timeupdate'); if (playing) step(); },
+    timeupdate() { if (seeking || settling || peeking) return; dispatch('timeupdate'); if (playing) step(); },
     ended() { if (!playing) return; if (runs[run + 1]) step(); else finish(); },
     // Media keys and the system can stop or start the element behind the page's back.
     pause() { if (!playing || waiting || seeking || !screen().paused || screen().ended) return; held = position(); playing = false; stop(); dispatch('pause'); },
@@ -253,16 +266,24 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
       if (!elements[front]) front = 0;
       elements.forEach((element, index) => { if (element) element.dataset.front = String(index === front); });
     },
-    /** Another edit of the same file, or a new file the elements were just given. Playback stops; the place is kept. */
-    load({ timelineMap, durationFrames: frames }) {
+    /** Another edit of the same file, or a new file the elements were just given. Playback stops at `frame`, or where it was. */
+    load({ timelineMap, durationFrames: frames, frame }) {
       timeline = timelineMap; runs = playbackRuns(timelineMap); durationFrames = Math.max(1, frames);
-      playing = false; ended = false; seeking = false; waiting = false; settling = false; shownFrame = -1; stop();
+      playing = false; ended = false; seeking = false; waiting = false; settling = false; peeking = false; shownFrame = -1; stop();
       ready = { ...ready, run: -1, rolling: false };
       for (const element of elements) if (element && !element.paused) element.pause();
-      held = Math.min(held, (durationFrames - 1) / FPS + INSIDE_FRAME); run = 0;
+      held = Math.min(frame === undefined ? held : frame / FPS + INSIDE_FRAME, (durationFrames - 1) / FPS + INSIDE_FRAME); run = 0;
       if (!screen() || screen().readyState < HAVE_METADATA) return;
       go(held);
       emit('loadedmetadata', ...(screen().readyState >= HAVE_CURRENT_DATA ? ['loadeddata', 'canplay'] : []));
+    },
+    /** Shows a picture of the file itself, also one that was taken out, while an edge is dragged. Null returns to the playhead. */
+    peek(sourceFrame) {
+      const element = screen();
+      if (playing || !element || element.readyState < HAVE_METADATA) return;
+      if (sourceFrame === null) { if (peeking) go(held); return; }
+      const time = sourceFrame / FPS + INSIDE_FRAME;
+      peeking = true; if (Math.abs(element.currentTime - time) > 0.0005) send(element, time);
     },
     destroy() { stop(); dismiss(); playing = false; watcher = null; listen(0, null); listen(1, null); },
     /** Called with the version frame on screen whenever it changes. */
@@ -272,8 +293,9 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
     play() {
       const element = screen(), other = behind();
       if (!element) return Promise.reject(new DOMException('재생할 영상이 없습니다.', 'InvalidStateError'));
-      if (ended) go(0);
+      if (ended) go(0); else if (peeking) go(held);
       if (!playing) { playing = true; emit('play'); }
+      standing = { element: null, time: 0 };
       if (other && runs[run + 1]) other.dataset.front = 'next';
       if (runs.length > 1 && other && !blessed.has(other)) {
         // Safari lets a video start later by itself only if a click has started it before.

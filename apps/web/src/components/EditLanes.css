@@ -1,0 +1,32 @@
+/* Edits under the scenes, and the marks where scenes were taken out. Bars share the look of clips. */
+.vi-edit-lanes { position: relative; max-height: var(--vi-edit-lanes, none); padding-top: 2px; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+.vi-edit-lane { position: relative; height: 22px; }
+.vi-edit-lane .vi-edit-bar { gap: 4px; padding: 0 7px; }
+.vi-clip.vi-edit-bar[data-kind="subtitle"] { --clip-line: #d9bd72; --clip-fill: #fbf2d9; --clip-ink: #664800; }
+.vi-clip.vi-edit-bar[data-kind="overlay"] { --clip-line: #c6b1e0; --clip-fill: #f2ebfa; --clip-ink: #583883; }
+.vi-clip.vi-edit-bar[data-kind="speed"] { --clip-line: #e3b08f; --clip-fill: #fcede2; --clip-ink: #823f10; }
+.vi-clip.vi-edit-bar[data-kind="audio"] { --clip-line: #a3c8a8; --clip-fill: #e7f4e8; --clip-ink: #2a5f32; }
+.vi-clip.vi-edit-bar[data-fixed="true"] { cursor: pointer; }
+
+.vi-joints { position: absolute; inset: 0; z-index: 6; container-type: inline-size; pointer-events: none; }
+.vi-joint { position: absolute; top: 0; bottom: 0; width: 24px; margin-left: -12px; cursor: pointer; pointer-events: auto; touch-action: none; }
+.vi-joint::before { content: ''; position: absolute; top: 0; bottom: 0; left: 11px; width: 2px; background: #fff; box-shadow: 0 0 0 1px rgb(20 24 28 / 75%); }
+.vi-joint > span { position: absolute; bottom: 3px; left: 4px; display: grid; place-items: center; width: 16px; height: 16px; border: 1px solid rgb(20 24 28 / 75%); border-radius: 4px; background: #fff; color: #20262e; pointer-events: none; }
+.vi-joint:hover::before, .vi-joint[data-selected="true"]::before { background: var(--accent); box-shadow: 0 0 0 1px #fff; }
+.vi-joint:hover > span, .vi-joint[data-selected="true"] > span { border-color: var(--accent); background: var(--accent); color: #fff; }
+.vi-joint[data-selected="true"] { z-index: 1; }
+.vi-joint[aria-disabled="true"] { cursor: default; }
+.vi-joint:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.vi-joint > i { position: absolute; top: 0; bottom: 0; width: 9px; cursor: ew-resize; }
+.vi-joint > i[data-edge="start"] { left: 0; }
+.vi-joint > i[data-edge="end"] { right: 0; }
+.vi-joint > i::after { content: ''; position: absolute; top: 8px; bottom: 24px; left: 3px; width: 3px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgb(20 24 28 / 75%); opacity: 0; }
+.vi-joint:hover > i::after, .vi-joint[data-selected="true"] > i::after { opacity: 1; }
+.vi-joint[data-moving="true"] { z-index: 2; cursor: ew-resize; }
+.vi-joint > b { position: absolute; top: 0; bottom: 0; background: rgb(47 91 255 / 40%); pointer-events: none; }
+.vi-joint > b[data-more="true"] { background: repeating-linear-gradient(135deg, rgb(200 50 40 / 70%) 0 3px, rgb(255 255 255 / 55%) 3px 6px); }
+.vi-joint > output { position: absolute; bottom: calc(100% + 6px); left: 50%; z-index: 3; padding: 3px 7px; transform: translateX(-50%); border-radius: 4px; background: #20262e; color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.vi-timeline-seek-surface[data-disabled="true"] .vi-joint { cursor: default; opacity: .7; }
+.vi-workspace[data-timeline-simple="true"] .vi-joint > span, .vi-workspace[data-timeline-compact="true"] .vi-joint > span, .vi-workspace[data-timeline-compact="true"] .vi-joint > i { display: none; }
+.vi-workspace[data-timeline-simple="true"] .vi-joint > i::after { top: 3px; bottom: 3px; }
+.vi-workspace[data-timeline-compact="true"] .vi-joint::before { top: 11px; bottom: 11px; }

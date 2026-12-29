@@ -56,3 +56,9 @@ const covers = (outer, inner) => inner.every(range => outer.some(item => item.fr
 export function dropCovered(ops, added) {
   return ops.filter(op => !['speed', 'audio'].includes(op.type) || !added.some(next => next.type === op.type && covers(next.sourceRanges, op.sourceRanges)));
 }
+const isNormal = op => op.type === 'speed' && op.params.factor === 1 || op.type === 'audio' && op.params.volume === 1;
+const overlap = (left, right) => left.some(one => right.some(other => one.frameIn < other.frameOut && other.frameIn < one.frameOut));
+/** Back to normal speed or level is no edit of its own, unless it takes a part out of another one. */
+export function dropNormal(ops) {
+  return ops.filter((op, index) => !isNormal(op) || ops.slice(0, index).some(earlier => earlier.type === op.type && !isNormal(earlier) && overlap(earlier.sourceRanges, op.sourceRanges)));
+}

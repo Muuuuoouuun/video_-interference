@@ -12,4 +12,7 @@ export function timelineJoints(timelineMap: TimelineSegment[], sourceFrames: num
 export function isShownAt(ranges: SourceRange[], frame: number): boolean;
 export function mapToSource(timelineMap: TimelineSegment[], frameIn: number, frameOut: number): SourceRange[];
 export function mapToOutput(timelineMap: TimelineSegment[], sourceRanges: SourceRange[]): SourceRange[];
+type Edited = Pick<Version, 'timelineMap' | 'durationFrames'>;
+export function followFrame(from: Edited, to: Edited, frame: number): number;
+export function followRange(from: Edited, to: Edited, range: { in: number; out: number }): { in: number; out: number } | null;
 export function placeOf(timelineMap: TimelineSegment[], sourceFrame: number): number;

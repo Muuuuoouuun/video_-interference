@@ -1,5 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { Check, Clock3, Brackets, FileText, MessageSquare, SlidersHorizontal, Type, Volume2, X, Image, Scissors, RotateCcw, PencilLine, LoaderCircle, Trash2, Plus, ChevronUp, ChevronDown, Search, LayoutList, StickyNote, ArrowDownWideNarrow, History } from 'lucide-react';
+import { isSameVersion } from '../../../../packages/core/drafts.mjs';
+import { versionName } from '../editLabels';
 import type { Attachment, Comment, EditOp, Region, Version, FeedbackCategory } from '../../../../packages/core/types';
 import { projectComment } from '../../../../packages/core/comment-projection.mjs';
 import { selectFeedbackList } from '../../../../packages/core/feedback-list.mjs';
@@ -18,7 +20,7 @@ const labels = { cut: '구간 삭제', trim: '구간만 유지', speed: '배속'
 const filterIcons = { all: LayoutList, feedback: MessageSquare, notes: StickyNote, awaiting: Clock3, pending: SlidersHorizontal, applied: Check };
 const icons = { cut: Scissors, trim: Scissors, speed: Clock3, subtitle: Type, overlay: Image, audio: Volume2, note: FileText };
 export interface PreparedContextBundle { manifestUrl: string; archiveUrl?: string; sceneCount: number; drawingSceneCount: number; attachmentCount: number }
-interface Props { headerActions?: ReactNode; keyboardEnabled?: boolean; editingMode?: boolean; revealToken?: number; comments: Comment[]; attachments: Attachment[]; ops: EditOp[]; versions: Version[]; currentVersion: Version; selectedId: string | null; busy: boolean; onSelect: (comment: Comment) => void; onSelectAuthored: (comment: Comment) => void; onOp: (id: string, patch: Record<string, unknown>) => Promise<boolean>; onInterpret: (id: string) => Promise<void>; onPrepareContextBundle: (id: string) => Promise<PreparedContextBundle | null>; onSupplement: (id: string, text: string) => Promise<boolean>; onEditComment: (id: string, patch: { text: string; sceneDescription: string; category?: FeedbackCategory }) => Promise<boolean>; onDeleteComment: (id: string) => Promise<boolean>; onDraftChange?: (hasContent: boolean) => void; previewOpId?: string|null; onPreviewOverlay?: (id: string) => void; onTranscribe?: (id: string) => Promise<void>; transcribingId?: string | null }
+interface Props { /** Replaces the plain title, for example with a switch between panels. */ heading?: ReactNode; hidden?: boolean; headerActions?: ReactNode; keyboardEnabled?: boolean; editingMode?: boolean; revealToken?: number; comments: Comment[]; attachments: Attachment[]; ops: EditOp[]; versions: Version[]; currentVersion: Version; selectedId: string | null; busy: boolean; onSelect: (comment: Comment) => void; onSelectAuthored: (comment: Comment) => void; onOp: (id: string, patch: Record<string, unknown>) => Promise<boolean>; onInterpret: (id: string) => Promise<void>; onPrepareContextBundle: (id: string) => Promise<PreparedContextBundle | null>; onSupplement: (id: string, text: string) => Promise<boolean>; onEditComment: (id: string, patch: { text: string; sceneDescription: string; category?: FeedbackCategory }) => Promise<boolean>; onDeleteComment: (id: string) => Promise<boolean>; onDraftChange?: (hasContent: boolean) => void; previewOpId?: string|null; onPreviewOverlay?: (id: string) => void; onTranscribe?: (id: string) => Promise<void>; transcribingId?: string | null }
 
 interface CommentDraft { text: string; sceneDescription: string; originalText: string; originalSceneDescription: string; category: FeedbackCategory; originalCategory: FeedbackCategory }
 function isChangedDraft(draft: CommentDraft) { return draft.text !== draft.originalText || draft.sceneDescription !== draft.originalSceneDescription || draft.category !== draft.originalCategory; }
@@ -69,7 +71,7 @@ function supplementTime(value: string) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' });
 }
 
-export const RequestPanel = memo(function RequestPanel({ headerActions, keyboardEnabled = true, editingMode = false, revealToken = 0, comments, attachments, ops, versions, currentVersion, selectedId, busy, onSelect, onSelectAuthored, onOp, onInterpret, onPrepareContextBundle, onSupplement, onEditComment, onDeleteComment, onDraftChange, previewOpId, onPreviewOverlay, onTranscribe, transcribingId }: Props) {
+export const RequestPanel = memo(function RequestPanel({ heading, hidden = false, headerActions, keyboardEnabled = true, editingMode = false, revealToken = 0, comments, attachments, ops, versions, currentVersion, selectedId, busy, onSelect, onSelectAuthored, onOp, onInterpret, onPrepareContextBundle, onSupplement, onEditComment, onDeleteComment, onDraftChange, previewOpId, onPreviewOverlay, onTranscribe, transcribingId }: Props) {
   const panelRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const localSelection = useRef<string|null>(null);
@@ -342,9 +344,9 @@ export const RequestPanel = memo(function RequestPanel({ headerActions, keyboard
     setSupplementing, setFailedSupplementId, setResumeSupplementId, setCommentDrafts, setFailedCommentId, setEditValue, setPositioning, setSupplementDrafts,
     ...cardHandlers, onTranscribe: onTranscribe ? cardHandlers.onTranscribe : undefined,
   });
-  return <section ref={panelRef} className="request-panel" aria-label="시간별 피드백 목록">
+  return <section ref={panelRef} className="request-panel" aria-label="시간별 피드백 목록" hidden={hidden}>
     <div className="rq-list-toolbar">
-    <div className="panel-heading rq-panel-heading"><div className="rq-heading-title"><h1>{editingMode ? '편집 요청' : '댓글'}</h1></div>
+    <div className="panel-heading rq-panel-heading"><div className="rq-heading-title">{heading ?? <h1>{editingMode ? '편집 요청' : '댓글'}</h1>}</div>
       <nav className="rq-navigation" aria-label="피드백 이동"><span title="선택한 피드백 / 표시 중인 피드백">{selectedVisibleIndex < 0 ? '–' : selectedVisibleIndex + 1}<small> / {visible.length}</small></span><button type="button" disabled={navigationBusy || !previousComment} onClick={() => moveToComment(previousComment)} aria-label="이전 피드백" aria-keyshortcuts="ArrowUp" title="이전 피드백 ( ↑ )"><ChevronUp size={16}/></button><button type="button" disabled={navigationBusy || !nextComment} onClick={() => moveToComment(nextComment)} aria-label="다음 피드백" aria-keyshortcuts="ArrowDown" title="다음 피드백 ( ↓ )"><ChevronDown size={16}/></button></nav>
       {headerActions ? <div className="rq-header-actions">{headerActions}</div> : null}</div>
     {pendingCommentEdits.length > 0 ? <button className="rq-draft-summary" disabled={busy || savingCommentId !== null || deletingCommentId !== null} onClick={() => startCommentEdit(pendingCommentEdits[0])}><PencilLine size={13}/><span>수정 중인 피드백 {pendingCommentEdits.length}개 · 이어쓰기</span></button> : null}
@@ -355,7 +357,7 @@ export const RequestPanel = memo(function RequestPanel({ headerActions, keyboard
       </div>
       <div className="rq-tools">
         <button type="button" ref={searchToggleRef} className="rq-tool-button" aria-label="피드백 검색" aria-expanded={searchVisible} aria-keyshortcuts="/" data-active={searchVisible} title="검색 ( / )" onClick={() => searchVisible ? closeSearch() : openSearch()}><Search size={15} aria-hidden="true"/></button>
-        <button type="button" className="rq-tool-button" aria-label={`정렬: ${sort === 'timeline' ? '영상 시간순' : '최근 작성순'}`} data-active={sort === 'newest'} title={sort === 'timeline' ? `영상 시간순 (현재 v${currentVersion.number} 기준) · 누르면 최근 작성순` : '최근 작성순 · 누르면 영상 시간순'} onClick={() => setSort(sort === 'timeline' ? 'newest' : 'timeline')}>{sort === 'timeline' ? <ArrowDownWideNarrow size={15} aria-hidden="true"/> : <History size={15} aria-hidden="true"/>}</button>
+        <button type="button" className="rq-tool-button" aria-label={`정렬: ${sort === 'timeline' ? '영상 시간순' : '최근 작성순'}`} data-active={sort === 'newest'} title={sort === 'timeline' ? `영상 시간순 (${versionName(currentVersion)} 기준) · 누르면 최근 작성순` : '최근 작성순 · 누르면 영상 시간순'} onClick={() => setSort(sort === 'timeline' ? 'newest' : 'timeline')}>{sort === 'timeline' ? <ArrowDownWideNarrow size={15} aria-hidden="true"/> : <History size={15} aria-hidden="true"/>}</button>
       </div>
     </div>
     {searchVisible ? <div className="rq-search" role="search"><Search size={15} aria-hidden="true"/><input ref={searchRef} type="search" aria-label="피드백 검색어" placeholder="댓글·장면·첨부 검색" value={searchQuery} onChange={event => setSearchQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); if (searchQuery) setSearchQuery(''); else closeSearch(true); } }}/><button type="button" aria-label="검색 닫기" title="검색 닫기 (Esc)" onClick={() => closeSearch(true)}><X size={14}/></button></div> : null}
@@ -395,7 +397,7 @@ const FeedbackCard = memo(function FeedbackCard({ comment, selected, shared }: {
     const drawingState = drawingStates.get(comment.id)!;
     const prepared = contextBundles[comment.id];
     const bundle = prepared?.revision === bundleRevisions.get(comment.id) ? prepared.result : undefined;
-    const differentVersion = comment.versionId !== currentVersion.id;
+    const differentVersion = !isSameVersion(authored, currentVersion), canOpenAuthored = differentVersion || projection.status !== 'present' && comment.versionId !== currentVersion.id;
     const mappedLabel = projection.status === 'deleted' ? '현재 버전에서 삭제된 구간' : projection.status === 'unavailable' ? '현재 버전에서 위치 확인 불가' : projection.ranges.map(range => rangeLabel(range.frameIn, range.frameOut)).join(', ');
     const index = numberById.get(comment.id)!;
     const showAuthoredPosition = differentVersion || !authored || projection.status !== 'present';
@@ -406,22 +408,22 @@ const FeedbackCard = memo(function FeedbackCard({ comment, selected, shared }: {
       </div>;
     return <article id={`request-${comment.id}`} data-feedback-id={comment.id} data-feedback-category={feedbackCategory(comment)} className={`request-item ${selected ? 'selected' : ''}`} tabIndex={0} aria-label={`피드백 ${index}`} onFocus={event => { if (event.target === event.currentTarget && !supplementBusy) selectFromList(comment); }}>
       <div className="rq-card-heading">
-      <button id={`locate-feedback-${comment.id}`} className="request-location rq-projected-location" disabled={supplementBusy} onClick={() => selectFromList(comment)} aria-label={`요청 ${index}, 현재 버전 v${currentVersion.number}, ${mappedLabel}`}>
+      <button id={`locate-feedback-${comment.id}`} className="request-location rq-projected-location" disabled={supplementBusy} onClick={() => selectFromList(comment)} aria-label={`요청 ${index}, ${versionName(currentVersion)}, ${mappedLabel}`}>
         <span className="rq-location-content">
           {projection.status === 'deleted' || projection.status === 'unavailable' ? <span className={`rq-projection-message ${projection.status}`}>{mappedLabel}</span> : <span className="rq-projected-ranges">{projection.ranges.map((range, rangeIndex) => {
             const isPoint = range.frameOut - range.frameIn === 1;
             return <span className="rq-time-range" key={rangeIndex} title={isPoint ? '피드백 시점' : '피드백 구간 · 끝 시점은 포함하지 않음'}>{isPoint ? <Clock3 size={13} aria-hidden="true"/> : <Brackets size={13} aria-hidden="true"/>}<span className="rq-time-value">{time(range.frameIn)}</span>{!isPoint ? <><span className="rq-time-separator" aria-hidden="true">–</span><span className="rq-time-value">{time(range.frameOut)}</span></> : null}</span>;
           })}</span>}
-          <span className="rq-current-version"><span className={`request-number ${related.some(op => op.status === 'approved' || op.status === 'applied') ? 'approved' : ''}`}>{index}</span>{versions.length > 1 ? <span className="rq-version-label">v{currentVersion.number}</span> : null}<span className="feedback-category-label"><span className="feedback-category-dot" aria-hidden="true"/>{FEEDBACK_CATEGORY_LABELS[feedbackCategory(comment)]}</span></span>
+          <span className="rq-current-version"><span className={`request-number ${related.some(op => op.status === 'approved' || op.status === 'applied') ? 'approved' : ''}`}>{index}</span><span className="feedback-category-label"><span className="feedback-category-dot" aria-hidden="true"/>{FEEDBACK_CATEGORY_LABELS[feedbackCategory(comment)]}</span></span>
         </span>
       </button>
       <div className="rq-card-side-actions">{!editingMode ? supplementButton : null}{cardActions}</div>
       </div>
-      {showAuthoredPosition || comment.updatedAt ? <div className="rq-authored-position">{showAuthoredPosition ? <span>{authored ? `작성 v${authored.number}` : '작성 버전 정보 없음'} · {rangeLabel(comment.frameIn, comment.frameOut)}</span> : null}{comment.updatedAt ? <span className="rq-edited-label" title={supplementTime(comment.updatedAt)}>수정됨</span> : null}{differentVersion ? <button className="quiet" disabled={supplementBusy || !authored} onClick={() => onSelectAuthored(comment)} title={!authored ? '작성 버전 정보를 찾을 수 없습니다.' : '요청을 작성한 버전과 원래 프레임을 엽니다.'}>{authored ? `작성 v${authored.number} 보기` : '작성 버전 보기'}</button> : null}</div> : null}
+      {showAuthoredPosition || comment.updatedAt ? <div className="rq-authored-position">{showAuthoredPosition ? <span>{authored ? `${versionName(authored)}에서 작성` : '작성 버전 정보 없음'} · {rangeLabel(comment.frameIn, comment.frameOut)}</span> : null}{comment.updatedAt ? <span className="rq-edited-label" title={supplementTime(comment.updatedAt)}>수정됨</span> : null}{canOpenAuthored ? <button className="quiet" disabled={supplementBusy || !authored} onClick={() => onSelectAuthored(comment)} title={!authored ? '작성 버전 정보를 찾을 수 없습니다.' : '요청을 작성한 버전과 원래 프레임을 엽니다.'}>작성 당시 보기</button> : null}</div> : null}
       {projection.status === 'partial' ? <p className="rq-projection-note">현재 버전에 표시할 수 있는 일부 구간만 보입니다.</p> : null}
       {projection.contextStatus === 'deleted' ? <p className="rq-projection-note">요청을 남긴 기준 장면은 삭제됨</p> : null}
       {comment.drawings.length > 0 ? <p className="rq-projection-note">그림 {comment.drawings.length}개 · 현재 {drawingState.scenes}개 장면{drawingState.deleted ? ` · 삭제된 장면의 그림 ${drawingState.deleted}개` : ''}{drawingState.unavailable ? ` · 위치 확인 불가 ${drawingState.unavailable}개` : ''}</p> : null}
-      {editingMode && !isNote ? <p className="rq-authored-target">{isLayerChange ? '수정·제거 승인은' : '해석·승인은'} {authored ? `작성 v${authored.number}` : '작성 버전'} 기준입니다.{differentVersion && authored ? ' 실행하려면 해당 버전을 여세요.' : ''}</p> : null}
+      {editingMode && !isNote ? <p className="rq-authored-target">{isLayerChange ? '수정·제거 승인은' : '해석·승인은'} {authored ? versionName(authored) : '작성 버전'}의 장면 기준입니다.</p> : null}
       {comment.kind === 'note' ? <span className="request-kind-note"><FileText size={12}/>보관된 메모</span> : null}
       {!commentEditorOpen && comment.sceneDescription ? <div className="rq-scene-description"><span>장면 내용 · 직접 작성</span><p>{comment.sceneDescription}</p></div> : null}
       {!commentEditorOpen ? <p className="request-text" onDoubleClick={() => startCommentEdit(comment)} title={hasApplied || isLayerChange ? undefined : '두 번 클릭해서 수정'}>{comment.text || (comment.voiceAssetId ? '음성 지시가 저장되었습니다.' : comment.attachmentIds.length ? '첨부 자료가 저장되었습니다.' : comment.sceneDescription ? '장면 기록' : '그림으로 남긴 피드백')}</p> : <form className="rq-comment-editor" aria-label="저장된 피드백 수정" onSubmit={event => { event.preventDefault(); void saveCommentEdit(comment); }} onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); cancelCommentEdit(comment.id); } }}>

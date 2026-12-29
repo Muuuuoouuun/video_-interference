@@ -230,3 +230,23 @@ test('graphics are told about every frame on screen, also right after a jump', a
   assert.ok(new Set(frames).size >= 118, String(new Set(frames).size)); assert.ok(frames.every((frame, index) => !index || frame > frames[index - 1]));
   player.currentTime = 10 / FPS + 0.001; await stage.run(100); assert.equal(frames.at(-1), 10);
 });
+
+test('a new step of a draft opens at the wanted picture with a single seek', async () => {
+  const { stage, player, first } = await open(segments([0, 300])); player.currentTime = 200.03 / FPS; await stage.run(100);
+  const seeks = first.seeks, next = segments([0, 100], [150, 300]);
+  player.load({ timelineMap: next, durationFrames: lengthOf(next), frame: 150 }); player.currentTime = 150.03 / FPS; await stage.run(200);
+  assert.equal(first.seeks, seeks, 'the same scene is on screen already, so nothing moves'); assert.equal(Math.floor(player.currentTime * FPS), 150); assert.equal(Math.floor(first.currentTime * FPS), 200);
+  player.load({ timelineMap: next, durationFrames: lengthOf(next), frame: 20 }); player.currentTime = 20.03 / FPS; await stage.run(200);
+  assert.equal(first.seeks, seeks + 1); assert.equal(Math.floor(first.currentTime * FPS), 20); assert.equal(player.seeking, false);
+});
+
+test('a picture that was cut out can be looked at without moving the playhead', async () => {
+  const { stage, player, first, seen } = await open(segments([0, 100], [200, 300]));
+  player.currentTime = 99.03 / FPS; await stage.run(200); seen.length = 0;
+  player.peek(160); await stage.run(100); player.peek(170); await stage.run(100);
+  assert.equal(Math.floor(first.currentTime * FPS), 170); assert.equal(Math.floor(player.currentTime * FPS), 99); assert.deepEqual(seen, [], 'nothing outside follows it');
+  player.peek(null); await stage.run(100); assert.equal(Math.floor(first.currentTime * FPS), 99); assert.deepEqual(seen, ['seeking', 'seeked']);
+  player.peek(null); await stage.run(50); assert.equal(seen.length, 2, 'there is nothing to return from');
+  player.peek(180); await stage.run(100); void player.play(); await stage.run(30);
+  assert.equal(Math.floor(first.currentTime * FPS), 99, 'playback starts at the playhead'); await stage.run(600); assert.ok(player.currentTime * FPS > 105); player.pause();
+});

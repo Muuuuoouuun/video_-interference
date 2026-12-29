@@ -31,7 +31,7 @@ test('the edit list says where each edit is now, also for what was removed', () 
   const op = (id, type, sourceRanges, params = {}, extra = {}) => ({ id, type, sourceRanges, params, commentId: '', aiNote: '', interpreter: 'manual', ...extra });
   const edits = describeEdits(version('v'), [op('cut', 'cut', [{ frameIn: 100, frameOut: 160 }]), op('text', 'subtitle', [{ frameIn: 90, frameOut: 170 }], { text: '안녕' }, { layerId: 'first' }), op('hidden', 'speed', [{ frameIn: 110, frameOut: 120 }], { factor: 2 }, { interpreter: 'plan', aiNote: '느림' }), op('asked', 'audio', [{ frameIn: 0, frameOut: 10 }], { volume: 0 }, { commentId: 'c1' })]);
   assert.deepEqual(edits.map(edit => [edit.id, edit.key, edit.at, edit.ranges, edit.by]), [
-    ['cut', 'cut', 100, [], 'user'], ['text', 'first', 90, [{ frameIn: 90, frameOut: 100 }, { frameIn: 100, frameOut: 110 }], 'user'],
+    ['cut', 'cut', 100, [], 'user'], ['text', 'first', 90, [{ frameIn: 90, frameOut: 110 }], 'user'],
     ['hidden', 'hidden', 100, [], 'plan'], ['asked', 'asked', 0, [{ frameIn: 0, frameOut: 10 }], 'request'],
   ]);
   assert.equal(edits[2].why, '느림'); assert.equal('why' in edits[0], false);

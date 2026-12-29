@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compileTimeline, ffmpegPath, renderVideo, run } from '../apps/worker/engine.mjs';
+import { captionLayout } from '../packages/core/caption.mjs';
 import { mapToOutput } from '../packages/core/live-version.mjs';
 
 const WIDTH = 320, HEIGHT = 180, FRAMES = 390;
@@ -29,7 +30,11 @@ test('captions and laid videos start and end on the right frame after cuts and s
   const pixels = await readFile(join(directory, 'out.gray')), size = WIDTH * HEIGHT;
   assert.equal(pixels.length / size, total);
   const seen = (x, y, test) => joined(Array.from({ length: total }, (_, frame) => frame).filter(frame => test(pixels[frame * size + y * WIDTH + x])).map(frame => ({ frameIn: frame, frameOut: frame + 1 })));
-  for (const item of captions) assert.deepEqual(seen(Math.round(WIDTH * 0.53), Math.round(HEIGHT * (item.region.y + 0.1)), value => Math.abs(value - 126) > 25), joined(mapToOutput(map, item.sourceRanges)), item.id);
+  for (const item of captions) {
+    // Above the text, inside the dark box around it.
+    const box = captionLayout({ text: item.params.text, region: item.region }, { width: WIDTH, height: HEIGHT });
+    assert.deepEqual(seen(Math.round(box.x + box.w / 2), box.y + 2, value => Math.abs(value - 126) > 25), joined(mapToOutput(map, item.sourceRanges)), item.id);
+  }
   assert.deepEqual(seen(20, 18, value => Math.abs(value - 126) > 25), [[107, 154]]);
   assert.deepEqual(seen(20, 18, value => value > 200), [[107, 108]], 'its first picture shows once, on the first frame');
 });

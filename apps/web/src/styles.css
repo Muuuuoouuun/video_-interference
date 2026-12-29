@@ -32,7 +32,7 @@
 .rail-collapse-toggle, .collapsed-project-tools button { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--surface); }
 .rail-collapse-toggle:hover, .collapsed-project-tools button:hover { color: var(--mint); border-color: currentColor; }
 .version-rail-content { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
-.version-rail-content[hidden], .request-rail-content[hidden] { display: none; }
+.version-rail-content[hidden], .request-rail-content[hidden], .request-rail .request-panel[hidden] { display: none; }
 .collapsed-project-tools { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .request-rail-tools { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 .feedback-compose-action { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 6px; min-height: 34px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px; font-size: 12px; font-weight: 600; white-space: nowrap; }

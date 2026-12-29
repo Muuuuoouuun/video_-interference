@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import sharp from 'sharp';
 import { ffmpegPath, run, probe, renderVideo, mapToSource, compileTimeline, createGraphic } from '../apps/worker/engine.mjs';
 import { interpretLocal, validateAiResponse } from '../apps/worker/interpreter.mjs';
+import { captionLayout } from '../packages/core/caption.mjs';
 import { createTextDrawing } from '../packages/core/overlay-text.mjs';
 import { validateDrawings } from '../apps/worker/drawings.mjs';
 
@@ -58,7 +59,8 @@ await test('trim retains only the requested source range', async () => {
 await test('Korean subtitle raster is visibly present only during its source interval', async () => {
   const subtitle = { ...op('subtitle', 60, 120, { text: '배움이 이어지는 순간', kind: 'text' }), region: { x: 0.1, y: 0.65, w: 0.8, h: 0.3 } };
   const result = await render('subtitle', [subtitle]);
-  const inside = await pixelAt(result.outputPath, 90, 40, 130), outside = await pixelAt(result.outputPath, 130, 40, 130);
+  const box = captionLayout({ text: subtitle.params.text, region: subtitle.region }, asset), x = Math.round(box.x + box.w / 2), y = box.y + 2;
+  const inside = await pixelAt(result.outputPath, 90, x, y), outside = await pixelAt(result.outputPath, 130, x, y);
   assert.ok(inside[1] < 60, `subtitle background should darken region, got ${inside}`);
   assert.ok(outside[2] > 200, `subtitle should disappear, got ${outside}`);
 });

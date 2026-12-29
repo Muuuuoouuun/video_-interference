@@ -1,11 +1,12 @@
 import { open } from 'node:fs/promises';
-import { addStep, anchoredVersions, describeEdits, dropCovered, findDraft, headId } from '../../packages/core/drafts.mjs';
+import { addStep, anchoredVersions, describeEdits, dropCovered, dropNormal, findDraft, headId } from '../../packages/core/drafts.mjs';
 import { isVisualOp } from '../../packages/core/layer-snapshot.mjs';
 import { createGraphic, mapToOutput, mapToSource } from './engine.mjs';
 import { validateRenderSelection } from './render-validation.mjs';
 
-const EDIT_TYPES = ['cut', 'trim', 'speed', 'audio', 'subtitle'], EDITS_AT_ONCE = 200, LABEL_LIMIT = 40;
+const EDIT_TYPES = ['cut', 'trim', 'speed', 'audio', 'subtitle'], EDIT_VALUES = ['factor', 'volume', 'text', 'color', 'size', 'look'], EDITS_AT_ONCE = 200, LABEL_LIMIT = 40;
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const given = (value, keys) => Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 const onlyKeys = (value, keys) => isObject(value) && Object.keys(value).every(key => keys.includes(key));
 
 /** Every PNG states its size in its first bytes. */
@@ -54,18 +55,18 @@ export function createDraftEditor({ data, save, uid, now, fail, graphicDirectory
     return mergeRanges(ranges);
   }
   function newOp(workspace, version, edit, interpreter) {
-    if (!onlyKeys(edit, ['type', 'ranges', 'factor', 'volume', 'text', 'color', 'region', 'why', 'commentId']) || !EDIT_TYPES.includes(edit.type)) throw fail('편집 형식이 유효하지 않습니다.');
+    if (!onlyKeys(edit, ['type', 'ranges', ...EDIT_VALUES, 'region', 'why', 'commentId']) || !EDIT_TYPES.includes(edit.type)) throw fail('편집 형식이 유효하지 않습니다.');
     const ranges = readRanges(edit.ranges, version.durationFrames, '편집 구간이 영상 범위를 벗어났습니다.');
     if (edit.why !== undefined && (typeof edit.why !== 'string' || edit.why.length > 500)) throw fail('편집 이유는 500자 이하로 적어 주세요.');
     if (edit.commentId !== undefined && !workspace.comments.some(comment => comment.id === edit.commentId && !comment.deletedAt)) throw fail('편집이 가리키는 피드백을 찾지 못했습니다.');
     const op = { id: uid('op'), commentId: edit.commentId ?? '', versionId: version.id, type: edit.type, frameIn: ranges[0].frameIn, frameOut: ranges.at(-1).frameOut, sourceRanges: mergeRanges(ranges.flatMap(range => mapToSource(version.timelineMap, range.frameIn, range.frameOut))), params: {}, status: 'applied', aiNote: edit.why?.trim() ?? '', createdAt: now(), interpreter };
-    op.params = validateParameters(op, { speed: { factor: edit.factor }, audio: { volume: edit.volume }, subtitle: { text: edit.text, kind: 'text', ...(edit.color === undefined ? {} : { color: edit.color }) } }[edit.type] ?? {});
+    op.params = validateParameters(op, { speed: { factor: edit.factor }, audio: { volume: edit.volume }, subtitle: { text: edit.text, kind: 'text', ...given(edit, ['color', 'size', 'look']) } }[edit.type] ?? {});
     if (edit.region !== undefined) op.region = validateRegion(op, edit.region);
     return op;
   }
   /** The same edit with other values. It keeps its place in the list, and older steps keep the old values. */
   function changedOp(workspace, op, change) {
-    const values = Object.fromEntries(['factor', 'volume', 'text', 'color'].filter(key => change[key] !== undefined).map(key => [key, change[key]]));
+    const values = given(change, EDIT_VALUES);
     const next = { ...structuredClone(op), id: uid('op'), layerId: op.layerId ?? op.id };
     if (Object.keys(values).length) next.params = validateParameters(op, values);
     if (change.region !== undefined) next.region = validateRegion(op, change.region);
@@ -104,7 +105,7 @@ export function createDraftEditor({ data, save, uid, now, fail, graphicDirectory
       const { add = [], change = [], remove = [], opIds = [] } = input, base = snapshotOf(version);
       if (!input.newDraft && !add.length && !change.length && !remove.length && !opIds.length) throw fail('적용할 편집이 없습니다.');
       const changes = new Map(change.map(item => [item?.id, item]));
-      if (change.some(item => !onlyKeys(item, ['id', 'factor', 'volume', 'text', 'color', 'region', 'sourceRanges'])) || [...changes.keys(), ...remove].some(id => !base.some(op => op.id === id))) throw fail('바꿀 편집을 이 시안에서 찾지 못했습니다. 최신 시안에서 다시 선택해 주세요.', 409);
+      if (change.some(item => !onlyKeys(item, ['id', ...EDIT_VALUES, 'region', 'sourceRanges'])) || [...changes.keys(), ...remove].some(id => !base.some(op => op.id === id))) throw fail('바꿀 편집을 이 시안에서 찾지 못했습니다. 최신 시안에서 다시 선택해 주세요.', 409);
       const approved = approvedOps(workspace, opIds), added = add.map(edit => newOp(workspace, version, edit, interpreter));
       const moved = [], inherited = base.filter(op => !remove.includes(op.id)).map(op => {
         const values = changes.get(op.id);
@@ -113,17 +114,21 @@ export function createDraftEditor({ data, save, uid, now, fail, graphicDirectory
         if (values.sourceRanges && !['cut', 'trim'].includes(op.type)) moved.push(next);
         return next;
       });
-      const { snapshot, timelineMap } = validateRenderSelection(workspace.asset.durationFrames, dropCovered(inherited, added), [...approved, ...added]);
+      const kept = new Set(dropNormal([...dropCovered(inherited, added), ...added])), fresh = added.filter(op => kept.has(op));
+      const { snapshot, timelineMap } = validateRenderSelection(workspace.asset.durationFrames, inherited.filter(op => kept.has(op)), [...approved, ...fresh]);
       if (moved.some(op => !mapToOutput(timelineMap, op.sourceRanges).length)) throw fail('옮긴 구간이 영상에 남아 있지 않습니다. 다른 구간을 골라 주세요.', 409);
+
+      // Setting something to the value it already has leaves everything as it was.
+      const changesSomething = snapshot.length !== base.length || snapshot.some((op, index) => op.id !== base[index].id);
 
       // Only the step on screen is continued. An earlier step, a rendered version or a wish for another take starts a new draft.
       const current = findDraft(workspace.drafts, version), continued = !input.newDraft && current && !current.deletedAt && headId(current) === version.id;
+      if (!input.newDraft && !changesSomething) return current ?? null;
       const number = continued ? current.number : Math.max(...workspace.versions.map(item => item.number)) + 1, draftId = continued ? current.id : uid('draft');
       const label = (input.label?.trim() || proposal?.title || (continued ? current.label : `시안 ${(workspace.drafts ?? []).length + 1}`)).slice(0, LABEL_LIMIT);
       const steps = [];
       if (!continued) steps.push({ version: await liveVersion(workspace.asset, { snapshot: base, timelineMap: version.timelineMap, number, label, draftId, parentVersionId: version.id, appliedOpIds: [] }), snapshot: structuredClone(base) });
-      const changesSomething = add.length || change.length || remove.length || opIds.length;
-      if (changesSomething) steps.push({ version: await liveVersion(workspace.asset, { snapshot, timelineMap, number, label, draftId, parentVersionId: steps[0]?.version.id ?? version.id, appliedOpIds: [...approved, ...added].map(op => op.id) }), snapshot });
+      if (changesSomething) steps.push({ version: await liveVersion(workspace.asset, { snapshot, timelineMap, number, label, draftId, parentVersionId: steps[0]?.version.id ?? version.id, appliedOpIds: [...approved, ...fresh].map(op => op.id) }), snapshot });
       assertCurrent(); approvedOps(workspace, opIds);
       if (continued && headId(current) !== version.id) throw fail('시안이 그사이 바뀌었습니다. 다시 시도해 주세요.', 409);
 

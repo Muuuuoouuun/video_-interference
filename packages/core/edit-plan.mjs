@@ -1,3 +1,5 @@
+import { CAPTION_REGION, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN } from './caption.mjs';
+
 /**
  * An edit plan is a short list of edits that anything able to write text can write: an AI chat, an agent or a person.
  * It only proposes. The app turns it into a draft that plays at once, and a person decides whether to keep it.
@@ -5,8 +7,8 @@
  */
 export const EDIT_PLAN_KIND = 'video-edit-plan', EDIT_PLAN_VERSION = 1, EDIT_PLAN_LIMIT = 200;
 const FPS = 30, END_SLACK = 45;
-const ACTIONS = { cut: [], keep: [], speed: ['rate'], volume: ['gain'], text: ['text', 'position', 'color'] };
-export const TEXT_POSITIONS = Object.freeze({ bottom: { x: 0.1, y: 0.78, w: 0.8, h: 0.15 }, center: { x: 0.1, y: 0.425, w: 0.8, h: 0.15 }, top: { x: 0.1, y: 0.07, w: 0.8, h: 0.15 } });
+const ACTIONS = { cut: [], keep: [], speed: ['rate'], volume: ['gain'], text: ['text', 'position', 'color', 'size'] };
+export const TEXT_POSITIONS = Object.freeze({ bottom: CAPTION_REGION, center: { x: 0.1, y: 0.425, w: 0.8, h: 0.15 }, top: { x: 0.1, y: 0.07, w: 0.8, h: 0.15 } });
 
 /** Reads 83.5 and "83.5" as seconds, "1:23.5" as a timecode and "2505f" as a frame number; null when unreadable. */
 export function readPlanTime(value) {
@@ -66,6 +68,7 @@ export function readEditPlan(input, { durationFrames, feedbackIds = [] }) {
       if (typeof item.text !== 'string' || !item.text.trim() || item.text.length > 300) problem(`${at}.text`, '1~300자의 글이어야 합니다.');
       if (item.position !== undefined && !Object.hasOwn(TEXT_POSITIONS, item.position)) problem(`${at}.position`, `${Object.keys(TEXT_POSITIONS).join(', ')} 중 하나여야 합니다.`);
       if (item.color !== undefined && !/^#[a-f\d]{6}$/i.test(item.color)) problem(`${at}.color`, '"#FFFFFF" 형식이어야 합니다.');
+      if (item.size !== undefined && !(typeof item.size === 'number' && item.size >= CAPTION_SIZE_MIN && item.size <= CAPTION_SIZE_MAX)) problem(`${at}.size`, `${CAPTION_SIZE_MIN}~${CAPTION_SIZE_MAX} 사이의 배율이어야 합니다.`);
     }
     if (item.why !== undefined && (typeof item.why !== 'string' || item.why.length > 500)) problem(`${at}.why`, '500자 이하의 글이어야 합니다.');
     if (item.feedbackId !== undefined && !feedbackIds.includes(item.feedbackId)) problem(`${at}.feedbackId`, '이 프로젝트에 없는 피드백입니다.');
@@ -76,7 +79,7 @@ export function readEditPlan(input, { durationFrames, feedbackIds = [] }) {
     else if (item.do === 'cut') edits.push({ type: 'cut', ranges: [range], ...about });
     else if (item.do === 'speed') edits.push({ type: 'speed', ranges: [range], factor: item.rate, ...about });
     else if (item.do === 'volume') edits.push({ type: 'audio', ranges: [range], volume: item.gain, ...about });
-    else edits.push({ type: 'subtitle', ranges: [range], text: item.text.trim(), region: TEXT_POSITIONS[item.position ?? 'bottom'], ...(item.color ? { color: item.color } : {}), ...about });
+    else edits.push({ type: 'subtitle', ranges: [range], text: item.text.trim(), region: TEXT_POSITIONS[item.position ?? 'bottom'], ...(item.color ? { color: item.color } : {}), ...(item.size ? { size: item.size } : {}), ...about });
   });
   if (errors.length) return { plan: null, errors };
   keeps.sort((left, right) => left.frameIn - right.frameIn);
@@ -98,7 +101,7 @@ export function planGuide({ name, label, durationFrames, feedback = [] }) {
       { do: 'volume', from: '0:30', to: '0:34', gain: 0.4 }, { do: 'text', from: '0:02', to: '0:05', text: '오늘의 주제', position: 'bottom' },
     ] }, null, 2),
     '```', '',
-    '- do: cut(삭제), keep(이 구간들만 남기기), speed(rate 0.25~4배), volume(gain 0~2, 0은 음소거), text(자막, position은 bottom·center·top)',
+    '- do: cut(삭제), keep(이 구간들만 남기기), speed(rate 0.25~4배), volume(gain 0~2, 0은 음소거), text(자막, position은 bottom·center·top, size는 글자 크기 배율 1이 보통)',
     '- from·to: "분:초.소수" 또는 초(숫자). 모두 지금 영상의 시간으로 적습니다. 앞에서 삭제해도 뒤 편집의 시간을 바꾸지 마세요.',
     '- why: 편집한 이유(선택). feedbackId: 그 편집이 처리한 피드백의 id(선택).',
     '', '## 영상', `- 이름: ${name}`, `- 기준: ${label}`, `- 길이: ${writePlanTime(durationFrames)} (${(durationFrames / FPS).toFixed(2)}초)`,

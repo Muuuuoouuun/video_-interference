@@ -800,3 +800,10 @@ dialog[open]::backdrop { animation: vi-fade-in var(--motion-base) var(--ease-out
 .composer .composer-actions { margin-top: 10px; }
 .composer .composer-actions > .composer-submit { min-height: 28px; height: 28px; padding: 0 8px; gap: 6px; border-radius: 6px; }
 .composer .composer-submit .composer-submit-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Notices · 2026-12-29
+   They stand in the footer band, which holds nothing to press in its middle, so they never cover the timeline tools. */
+@media (min-width: 901px) {
+  .feedback { bottom: 5px; gap: 12px; min-height: 33px; padding: 5px 8px 5px 12px; line-height: 1.5; }
+  .feedback > button { padding: 2px 6px; }
+}

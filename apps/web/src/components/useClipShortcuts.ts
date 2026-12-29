@@ -4,7 +4,7 @@ import type { ClipWorkspace } from '../useTimelineClips';
 
 /**
  * Keys for the selected clip. ← and → keep moving the playhead, so nudging a clip uses Alt like other editors.
- * Drawing tools listen first and stop their own keys, so ⌘Z and Delete reach clips only when no drawing uses them.
+ * Drawing tools listen first and stop their own keys, so Delete reaches a clip only when no drawing uses it.
  */
 export function useClipShortcuts(clips: ClipWorkspace | undefined, { disabled, readPosition, onNudge }: { disabled: boolean; readPosition: () => number; onNudge: (id: string, frames: number) => void }) {
   const latest = useRef({ clips, disabled, readPosition, onNudge });
@@ -15,11 +15,10 @@ export function useClipShortcuts(clips: ClipWorkspace | undefined, { disabled, r
     const handle = (event: KeyboardEvent) => {
       const current = latest.current, target = event.target as HTMLElement | null;
       if (!current.clips || current.disabled || event.defaultPrevented || target?.closest?.('input, textarea, select, audio, video, [contenteditable], dialog, [role="dialog"]')) return;
-      const { selectedId, onUndo, onRedo, onSplit, onRemove, onSelect } = current.clips, key = shortcutKey(event);
+      const { selectedId, onSplit, onRemove, onSelect } = current.clips, key = shortcutKey(event);
       let action: (() => void) | undefined;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey) action = key === 'z' ? event.shiftKey ? onRedo : onUndo : key === 'y' ? onRedo : undefined;
-      else if (!selectedId || event.metaKey || event.ctrlKey) return;
-      else if (event.altKey) { if (key === 'arrowleft' || key === 'arrowright') action = () => current.onNudge(selectedId, (key === 'arrowright' ? 1 : -1) * (event.shiftKey ? 30 : 1)); }
+      if (!selectedId || event.metaKey || event.ctrlKey) return;
+      if (event.altKey) { if (key === 'arrowleft' || key === 'arrowright') action = () => current.onNudge(selectedId, (key === 'arrowright' ? 1 : -1) * (event.shiftKey ? 30 : 1)); }
       else if (event.repeat || event.shiftKey) return;
       else if (key === 's') action = () => onSplit(selectedId, current.readPosition());
       else if (key === 'delete' || key === 'backspace') action = () => onRemove(selectedId);

@@ -203,7 +203,7 @@ test('SSR detail tracks start collapsed and do not mount attachment media until 
     comments: [{ ...comment, attachmentIds: ['reference-image'] }],
     attachments: [{ id: 'reference-image', name: '시안.png', role: 'reference', mimeType: 'image/png', mediaUrl: '/private/reference.png' }],
   });
-  const toggle = buttonWithText(html, '구간·시안 펼치기');
+  const toggle = buttonWithText(html, '피드백 위치 펼치기');
   assert.match(toggle, /aria-expanded="false"/);
   assert.match(toggle, /aria-controls="[^"]+"/);
   assert.doesNotMatch(html, /class="vi-details-tracks"/);
@@ -259,7 +259,7 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   assert.match(html, /aria-label="영상 클립 삽입\.mp4, 00:10\.00–00:13\.00"/);
   assert.match(html, /--vi-timeline-height:330px/, 'the dock grows by two lanes and the settings row');
   assert.match(html, /음량<\/span><input type="range"[^>]*value="80"/);
-  assert.match(html, /합친 MP4 만들기/); assert.equal((html.match(/<audio\b/g) ?? []).length, 1); assert.equal((html.match(/<video\b/g) ?? []).length, 2);
+  assert.equal((html.match(/<audio\b/g) ?? []).length, 1); assert.equal((html.match(/<video\b/g) ?? []).length, 2);
   const idle = markup({ clips: { ...clips, items: [], media: [] } });
   assert.match(idle, /음악·영상 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
   const compact = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : null, () => markup({ clips }));
@@ -277,5 +277,5 @@ test('SSR an inserted video stands in the filmstrip and widens the timeline with
   assert.match(html, /aria-label="영상 클립 삽입\.mp4, 00:00\.00 \+1\.00초–00:01\.00"/, 'a clip over the insert says how far into it');
   assert.ok(html.includes(`class="vi-range-handle vi-range-in" style="left:${percent(510)}"`) && html.includes('aria-label="구간 시작 IN" aria-valuemin="0" aria-valuemax="449" aria-valuenow="420" aria-valuetext="00:14.00, 420 프레임"'), 'the range moves with its scene and keeps its own time');
   assert.match(html, /aria-pressed="false"[^>]*>덮기<\/button><button type="button" aria-pressed="true"[^>]*>끼워 넣기/);
-  const settings = html.slice(html.indexOf('class="vi-clip-settings"'), html.indexOf('class="vi-clip-export"')); assert.doesNotMatch(settings, /원본 소리|화면<\/span>/, 'nothing lies under an insert'); assert.match(settings, /음량/);
+  const settings = html.slice(html.indexOf('class="vi-clip-settings"')); assert.doesNotMatch(settings, /원본 소리|화면<\/span>/, 'nothing lies under an insert'); assert.match(settings, /음량/);
 });

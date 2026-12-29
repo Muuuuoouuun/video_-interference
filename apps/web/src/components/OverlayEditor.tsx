@@ -57,7 +57,8 @@ interface OverlayEditorProps {
   blockedLabel?: string;
   onPause: () => void;
   onToolSelect?: () => void;
-  onBackgroundClick: () => void;
+  /** A press beside every drawing, at a place of the picture as shares of its width and height. */
+  onBackgroundClick: (point: Point) => void;
   toolbarHost: HTMLElement | null;
   toolsHost?: HTMLElement | null;
   resetKey: string;
@@ -150,8 +151,8 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
   const selected = visibleDrawings.find((drawing) => drawing.id === selectedId);
   const styleTool = selected?.kind ?? (tool === 'select' ? 'pen' : tool);
   const defaults = toolStyles[styleTool] ?? DEFAULT_EDITOR_STYLE;
-  const latestRef = useRef({ onChange, onPause, onToolSelect, onBackgroundClick, defaults, selectedId: selected?.id ?? null, tool, viewport, enabled, blocked, readOnly, onCreate, onHistoryChange, currentFrame, fallbackFrame: resolvedFallback });
-  latestRef.current = { onChange, onPause, onToolSelect, onBackgroundClick, defaults, selectedId: selected?.id ?? null, tool, viewport, enabled, blocked, readOnly, onCreate, onHistoryChange, currentFrame, fallbackFrame: resolvedFallback };
+  const latestRef = useRef({ onChange, onPause, onToolSelect, onBackgroundClick, defaults, selectedId: selected?.id ?? null, tool, toolsOpen, viewport, enabled, blocked, readOnly, onCreate, onHistoryChange, currentFrame, fallbackFrame: resolvedFallback });
+  latestRef.current = { onChange, onPause, onToolSelect, onBackgroundClick, defaults, selectedId: selected?.id ?? null, tool, toolsOpen, viewport, enabled, blocked, readOnly, onCreate, onHistoryChange, currentFrame, fallbackFrame: resolvedFallback };
   // Keep a constant aspect ratio stable across subpixel panel sizes, so resizing
   // does not serialize every long pen path for floating-point rounding noise.
   const logicalHeight = viewport.width > 0 ? Math.round(1e6 * 1000 * viewport.height / viewport.width) / 1e6 : 562.5;
@@ -393,6 +394,8 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
       const key = shortcutKey(event);
       const modifier = event.metaKey || event.ctrlKey;
       const shortcutTool = !modifier && !event.altKey ? TOOL_OPTIONS.find(item => item.shortcut.toLowerCase() === key) : undefined;
+      // Pressing the picture also plays and pauses it. T writes a caption then, unless someone is drawing.
+      if (shortcutTool?.id === 'text' && current.tool === 'select' && !current.selectedId && !current.toolsOpen) return;
       if (shortcutTool) {
         chooseTool(shortcutTool.id); svgRef.current?.focus({ preventScroll: true });
         event.preventDefault(); event.stopPropagation(); return;
@@ -404,9 +407,9 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
       }
       let handled = false;
       if (key === 'escape') { cancelGesture(); setSelectedId(null); setTool('select'); handled = true; }
-      else if (modifier && key === 'z' && current.enabled) { event.shiftKey ? redo() : undo(); handled = true; }
+      else if (modifier && key === 'z' && current.enabled && (event.shiftKey ? historySessionRef.current?.canRedo : historySessionRef.current?.canUndo)) { event.shiftKey ? redo() : undo(); handled = true; }
       else if (modifier && key === 'd' && current.selectedId && current.enabled) { duplicateSelected(); handled = true; }
-      else if (modifier && key === 'y' && current.enabled) { redo(); handled = true; }
+      else if (modifier && key === 'y' && current.enabled && historySessionRef.current?.canRedo) { redo(); handled = true; }
       else if ((key === 'delete' || key === 'backspace') && current.selectedId && current.enabled) { deleteSelected(); handled = true; }
       else if (!modifier && !event.altKey && current.selectedId && current.enabled && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
         const amount = event.shiftKey ? 10 : 1;
@@ -481,7 +484,7 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
     }
     if (tool === 'select' && !existing) {
       if (selectedId) setSelectedId(null);
-      else onBackgroundClick();
+      else onBackgroundClick(point);
       return;
     }
     if (tool !== 'select' && presentRef.current.length >= SHAPE_LIMIT) { setNotice('한 요청의 그림은 30개까지입니다. 새 요청으로 이어서 그려주세요.'); return; }
@@ -589,7 +592,7 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
   const ActiveToolIcon = tool === 'select' ? Pencil : activeTool.icon;
   const toolsFolded = Boolean(toolsHost) && !toolsOpen;
   const tools = toolsFolded ? <div className="oe-toolbar-main oe-toolbar-folded" data-overlay-owner={ownerId} data-history-revision={historyRevision}>
-      <button type="button" className={`oe-tools-toggle${tool !== 'select' ? ' oe-tool-active' : ''}`} disabled={blocked} aria-expanded={false} aria-label="그리기 도구 펼치기" title="그리기 도구 펼치기 · 접힌 상태에서도 V P B E L A T 단축키 사용" onClick={() => setToolsOpen(true)}><ActiveToolIcon size={16}/><span>{tool === 'select' ? '그리기' : activeTool.label}</span><ChevronDown size={13}/></button>
+      <button type="button" className={`oe-tools-toggle${tool !== 'select' ? ' oe-tool-active' : ''}`} disabled={blocked} aria-expanded={false} aria-label="그리기 도구 펼치기" title="그리기 도구 펼치기 · 접힌 상태에서도 V P B E L A 단축키 사용" onClick={() => setToolsOpen(true)}><ActiveToolIcon size={16}/><span>{tool === 'select' ? '그리기' : activeTool.label}</span><ChevronDown size={13}/></button>
     </div> : <div className="oe-toolbar-main" data-overlay-owner={ownerId} data-history-revision={historyRevision}>
       {toolsHost ? <button type="button" className="oe-tools-collapse" aria-expanded={true} aria-label="그리기 도구 접기" title="그리기 도구 접기" onClick={() => { setPopover(null); setToolsOpen(false); }}><ChevronLeft size={15}/></button> : null}
       <div className="oe-tool-group" role="group" aria-label="영상 위 그림 도구">{TOOL_OPTIONS.map(({ id, label, shortcut, icon: Icon }) => <button key={id} className={`oe-tool${tool === id ? ' oe-tool-active' : ''}`} disabled={blocked} onClick={event => {

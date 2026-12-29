@@ -1,0 +1,31 @@
+/* The original and its drafts in the header, as tabs on one line. */
+.project-name { flex: 0 1 auto; min-width: 48px; max-width: 220px; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.draft-tabs { display: flex; align-items: center; flex: 0 1 auto; gap: 4px; min-width: 0; }
+.draft-tab-list { display: flex; flex: 0 1 auto; gap: 2px; min-width: 0; padding: 3px; border-radius: 8px; background: var(--surface-muted); overflow-x: auto; scrollbar-width: none; }
+.draft-tab-list::-webkit-scrollbar { display: none; }
+.draft-tab { display: inline-flex; align-items: center; flex-shrink: 0; gap: 5px; max-width: 170px; height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 6px; color: var(--text-secondary); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.draft-tab > span { overflow: hidden; text-overflow: ellipsis; }
+.draft-tab:hover:not(:disabled) { color: var(--text); background: var(--surface); }
+.draft-tab[aria-current="true"] { border-color: var(--border-strong); background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgb(22 24 29 / 8%); }
+.draft-tab > small { padding: 1px 5px; border-radius: 4px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 600; }
+.draft-tab-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.draft-tab-name { flex-shrink: 0; width: 120px; height: 28px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12px; font-weight: 600; }
+.draft-tab-new { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 6px; color: var(--text-secondary); }
+.draft-tab-new:hover:not(:disabled) { color: var(--text); background: var(--surface-muted); }
+.draft-tabs .workspace-more { flex-shrink: 0; }
+.draft-tabs .workspace-more > summary { justify-content: center; width: 28px; min-height: 28px; padding: 0; }
+.draft-tabs .workspace-more > summary > span { display: none; }
+.draft-tabs .workspace-more > div { right: auto; left: 0; min-width: 150px; }
+@media (min-width: 901px) {
+  .header-title { display: flex; align-items: center; flex: 1 1 auto; gap: 14px; min-width: 0; }
+}
+
+/* The finished file: made only when asked for, next to the feedback export. */
+.video-export { display: inline-flex; align-items: center; gap: 2px; }
+.video-export > .secondary { min-width: 112px; }
+.video-export > .secondary[data-ready="true"] { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); }
+.video-export-progress { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 112px; height: 36px; padding: 0 12px; overflow: hidden; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--surface); color: var(--accent); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.video-export-progress > i { position: absolute; inset: 0 auto 0 0; background: var(--accent-soft); transition: width .3s ease-out; }
+.video-export-progress > span { position: relative; }
+.video-export > .video-export-cancel { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 36px; border-radius: 6px; color: var(--text-secondary); }
+.video-export > .video-export-cancel:hover { color: var(--text); background: var(--surface-muted); }

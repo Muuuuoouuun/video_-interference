@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, Ref, RefObject } from 'react';
 import type { InsertState, SequenceClock } from '../../../../packages/core/sequence-clock.mjs';
+import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
 import { CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import './TimelineClips.css';
 
@@ -11,7 +12,7 @@ export interface ClipStage {
   insert: (id: string) => InsertState;
 }
 interface Props {
-  videoRef: RefObject<HTMLVideoElement | null>;
+  videoRef: RefObject<TimelineMedia | null>;
   stageRef: Ref<ClipStage>;
   clock: SequenceClock;
   /** Whether the user has asked for playback; inside an insert the version's own video is paused either way. */

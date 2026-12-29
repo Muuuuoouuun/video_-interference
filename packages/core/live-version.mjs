@@ -72,7 +72,7 @@ export function mapToSource(timelineMap, frameIn, frameOut) {
   return ranges;
 }
 
-/** Where source ranges are in a version now; nothing where they were cut. */
+/** Where source ranges are in a version now; nothing where they were cut. Parts that follow each other are one range. */
 export function mapToOutput(timelineMap, sourceRanges) {
   const ranges = [];
   for (const segment of timelineMap) for (const range of sourceRanges) {
@@ -81,7 +81,8 @@ export function mapToOutput(timelineMap, sourceRanges) {
     const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
     const frameIn = Math.round(segment.outputIn + (start - segment.sourceIn) * ratio);
     const frameOut = Math.round(segment.outputIn + (end - segment.sourceIn) * ratio);
-    if (frameOut > frameIn) ranges.push({ frameIn, frameOut });
+    if (frameOut <= frameIn) continue;
+    if (ranges.at(-1)?.frameOut === frameIn) ranges.at(-1).frameOut = frameOut; else ranges.push({ frameIn, frameOut });
   }
   return ranges;
 }
@@ -100,6 +101,17 @@ export function timelineJoints(timelineMap, sourceFrames) {
 
 /** Whether a graphic is on screen at a version frame. */
 export const isShownAt = (ranges, frame) => ranges.some(range => frame >= range.frameIn && frame < range.frameOut);
+
+/** The same scene in another version of one original; where the scene is gone, the place it was taken out. */
+export function followFrame(from, to, frame) {
+  const source = shownSourceFrame(from.timelineMap, clamp(frame, 0, from.durationFrames - 1));
+  return Math.min(to.durationFrames - 1, placeOf(to.timelineMap, source));
+}
+/** What is left of a range in another version, from its first scene to its last; null when nothing is. */
+export function followRange(from, to, range) {
+  const ranges = mapToOutput(to.timelineMap, mapToSource(from.timelineMap, range.in, range.out));
+  return ranges.length ? { in: ranges[0].frameIn, out: ranges.at(-1).frameOut } : null;
+}
 
 /** The place a source frame has in a version, or where it would be if it had not been cut. */
 export function placeOf(timelineMap, sourceFrame) {

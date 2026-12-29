@@ -19,6 +19,8 @@ export interface Version { id: string; assetId: string; number: number; parentVe
   /** Played from the original's review copy through `timelineMap`; no file was rendered for it. */ live?: true; draftId?: string; graphics?: VersionGraphic[]; /** Only on the step a draft shows now. */ edits?: DraftEdit[] }
 /** A caption or picture laid over a live version: exactly the image the exported MP4 gets, placed in its pixels. */
 export interface VersionGraphic { id: string; opId: string; url: string; x: number; y: number; w: number; h: number; ranges: SourceRange[] }
+/** Text on a dark box, or text with an outline. */
+export type CaptionLook = 'box' | 'outline';
 /** One draft (시안): a chain of immutable live versions. Undo and redo move `head`; `baseVersionId` is what it started from. */
 export interface Draft { id: string; number: number; label: string; baseVersionId: string; steps: string[]; head: number; createdAt: string; updatedAt: string; proposal?: DraftProposal; deletedAt?: string }
 /** A draft that came from an edit plan. Until a person accepts it, it only plays; no file is made from it. */
@@ -26,8 +28,8 @@ export interface DraftProposal { title: string; editCount: number; createdAt: st
 /** One edit of a live version, for the list to look through, change and take back. `key` stays while its values change. */
 export interface DraftEdit { id: string; key: string; type: OpType; params: EditOp['params']; region?: Region; commentId?: string; ranges: SourceRange[]; at: number; sourceRanges: SourceRange[]; by: 'user' | 'request' | 'plan'; why?: string }
 /** `ranges` are places in the version being edited. */
-export interface EditInput { type: 'cut' | 'trim' | 'speed' | 'audio' | 'subtitle'; ranges: SourceRange[]; factor?: number; volume?: number; text?: string; color?: string; region?: Region; why?: string; commentId?: string }
-export interface EditChange { id: string; factor?: number; volume?: number; text?: string; color?: string; region?: Region; /** Places in the original, which stay valid whatever else is edited. */ sourceRanges?: SourceRange[] }
+export interface EditInput { type: 'cut' | 'trim' | 'speed' | 'audio' | 'subtitle'; ranges: SourceRange[]; factor?: number; volume?: number; text?: string; color?: string; size?: number; look?: CaptionLook; region?: Region; why?: string; commentId?: string }
+export interface EditChange { id: string; factor?: number; volume?: number; text?: string; color?: string; size?: number; look?: CaptionLook; region?: Region; /** Places in the original, which stay valid whatever else is edited. */ sourceRanges?: SourceRange[] }
 export interface EditRequest { versionId: string; add?: EditInput[]; change?: EditChange[]; remove?: string[]; /** Approved requests to apply. */ opIds?: string[]; /** Start another draft from here instead of continuing this one. */ newDraft?: boolean; label?: string }
 export interface DraftPatch { head?: number; label?: string; deleted?: boolean; accepted?: true }
 export interface LayerChange { action: 'replace' | 'remove'; targetLayerId: string; targetOpId: string }
@@ -35,7 +37,7 @@ export interface CommentSupplement { id: string; text: string; createdAt: string
 export type FeedbackCategory = 'video' | 'subtitle' | 'audio' | 'effect';
 export interface CommentRevision { id: string; text: string; sceneDescription?: string; editedAt: string }
 export interface Comment { id: string; versionId: string; frameIn: number; frameOut: number; contextFrame?: number; kind?: 'request' | 'note'; category?: FeedbackCategory; layerChange?: LayerChange; sceneDescription?: string; text: string; supplements?: CommentSupplement[]; revisions?: CommentRevision[]; drawings: Drawing[]; attachmentIds: string[]; voiceAssetId?: string; status: CommentStatus; createdAt: string; updatedAt?: string; deletedAt?: string; clarification?: string; sourceRanges: SourceRange[] }
-export interface EditOp { id: string; layerId?: string; layerChange?: LayerChange; /** Empty for an edit made directly on a draft. */ commentId: string; versionId: string; type: OpType; frameIn: number; frameOut: number; sourceRanges: SourceRange[]; region?: Region; params: { factor?: number; text?: string; assetRef?: string; volume?: number; kind?: 'text' | 'image' | 'box' | 'drawing'; color?: string; drawings?: Drawing[] }; status: OpStatus; aiNote: string; createdAt: string; interpreter: 'local-rules' | 'anthropic' | 'vertex' | 'manual' | 'plan' }
+export interface EditOp { id: string; layerId?: string; layerChange?: LayerChange; /** Empty for an edit made directly on a draft. */ commentId: string; versionId: string; type: OpType; frameIn: number; frameOut: number; sourceRanges: SourceRange[]; region?: Region; params: { factor?: number; text?: string; assetRef?: string; volume?: number; kind?: 'text' | 'image' | 'box' | 'drawing'; color?: string; /** Text size; 1 is normal. */ size?: number; look?: CaptionLook; drawings?: Drawing[] }; status: OpStatus; aiNote: string; createdAt: string; interpreter: 'local-rules' | 'anthropic' | 'vertex' | 'manual' | 'plan' }
 /** A plain review bookmark on one version; not feedback and not exported. */
 export interface ReviewMarker { id: string; versionId: string; frame: number; createdAt: string }
 /** One uploaded music or video file. `prepared` says whether the file plays as uploaded or needed a local copy the browser can play. */

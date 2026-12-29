@@ -1,0 +1,53 @@
+/* Quick edits share the row of the time fields. Names give way to icons where the row gets narrow. */
+.vi-edit-tools, .vi-edit-inspector { display: flex; align-items: center; min-width: 0; gap: 2px; font-size: 12px; }
+.vi-edit-tools > i { flex-shrink: 0; width: 1px; height: 16px; margin: 0 5px; background: var(--border-strong); }
+.vi-edit-tool { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; min-width: 28px; height: 28px; padding: 0 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.vi-edit-tool:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }
+.vi-edit-tool:disabled { opacity: .38; cursor: default; }
+.vi-edit-tool > kbd { padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-soft); color: var(--muted); font: inherit; font-size: 11px; line-height: 1.4; }
+.vi-edit-history { display: inline-flex; flex-shrink: 0; }
+.vi-edit-scope { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; margin-right: 6px; color: var(--text); font-weight: 600; white-space: nowrap; }
+.vi-edit-chips { display: inline-flex; flex-shrink: 0; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); overflow: hidden; }
+.vi-edit-chips > button { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 26px; padding: 0 7px; border: 0; border-right: 1px solid var(--border); background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.vi-edit-chips > button:last-child { border-right: 0; }
+.vi-edit-chips > button:hover:not(:disabled) { color: var(--text); background: var(--surface-muted); }
+.vi-edit-chips > button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.vi-edit-tools :focus-visible, .vi-edit-inspector :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.vi-edit-chips :focus-visible { outline-offset: -2px; }
+
+.vi-edit-inspector { flex: 1 1 auto; gap: 8px; min-height: 28px; color: var(--text-secondary); }
+.vi-edit-inspector > svg { flex-shrink: 0; color: var(--accent); }
+.vi-edit-inspector > strong { flex-shrink: 0; color: var(--text); font-weight: 600; white-space: nowrap; }
+.vi-edit-where { flex-shrink: 0; color: var(--muted); font-family: var(--time-font); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vi-edit-why { min-width: 0; overflow: hidden; color: var(--muted); white-space: nowrap; text-overflow: ellipsis; }
+.vi-caption-fields { gap: 6px; }
+.vi-caption-fields > textarea { flex: 1 1 160px; min-width: 110px; max-width: 420px; height: 28px; padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; line-height: 1.5; resize: none; }
+.vi-caption-fields > select { flex-shrink: 0; height: 28px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
+.vi-caption-colors { display: inline-flex; flex-shrink: 0; gap: 4px; padding: 0 2px; }
+.vi-caption-colors > button { width: 16px; height: 16px; padding: 0; border: 1px solid #8e97a5; border-radius: 50%; cursor: pointer; }
+.vi-caption-colors > button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--canvas), 0 0 0 4px var(--accent); }
+.vi-edit-save { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.vi-edit-save:disabled { opacity: .4; cursor: default; }
+.vi-edit-save > kbd { font: inherit; font-size: 11px; opacity: .8; }
+
+.vi-selection-row { container: vi-dock / inline-size; }
+/* The settings of one edit keep to one row; its action stays at the end. */
+.vi-workspace .vi-selection-inspecting { flex-wrap: nowrap; }
+.vi-selection-inspecting > .vi-selection-actions { flex-shrink: 0; }
+/* Beside the time fields only what a range is mostly chosen for keeps its name. */
+@container vi-dock (max-width: 1080px) {
+  .vi-edit-tools[data-ranged="true"] > .vi-edit-tool:nth-child(n+3) > span, .vi-edit-tools[data-ranged="true"] > .vi-edit-tool > kbd { display: none; }
+}
+@container vi-dock (max-width: 940px) {
+  .vi-edit-tools[data-ranged="true"] > .vi-edit-tool > span { display: none; }
+}
+@container vi-dock (max-width: 860px) {
+  .vi-edit-tool > kbd, .vi-edit-tools > .vi-edit-tool > span { display: none; }
+  .vi-edit-tools > i { margin: 0 2px; }
+  .vi-edit-where { display: none; }
+}
+@container vi-dock (max-width: 700px) {
+  .vi-edit-tool { min-width: 24px; padding: 0 4px; }
+  .vi-caption-colors { gap: 2px; }
+  .vi-edit-chips > button { min-width: 24px; padding: 0 4px; }
+}

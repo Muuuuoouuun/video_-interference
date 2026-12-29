@@ -1,0 +1,11 @@
+.vi-version-video { position: absolute; cursor: pointer; }
+.vi-version-video > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+/* Two elements take turns at a cut. The next one is drawn, too faint to see: browsers keep an old picture for a hidden video and would flash it. */
+.vi-version-video > video[data-front="false"] { visibility: hidden; }
+.vi-version-video > video[data-front="next"] { opacity: .004; z-index: 1; pointer-events: none; }
+.vi-version-graphics { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.vi-version-graphics img { position: absolute; max-width: none; visibility: hidden; }
+.vi-version-graphics img[data-off="true"] { opacity: 0; }
+/* The compared version has no measured box, so its picture is fitted here and captions stay on their place. */
+.vi-compare-surface { container-type: size; }
+.vi-compare-surface > .vi-version-video { inset: 0; margin: auto; aspect-ratio: var(--vi-aspect); width: min(100cqw, 100cqh * var(--vi-ratio)); cursor: default; }

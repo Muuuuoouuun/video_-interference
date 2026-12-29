@@ -9,6 +9,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import sharp from 'sharp';
 import { ffmpegPath, probe, run } from '../apps/worker/engine.mjs';
 import { extractVersionFrames, versionPicture } from '../apps/worker/version-picture.mjs';
+import { captionLayout } from '../packages/core/caption.mjs';
 import { shownSourceFrame } from '../packages/core/live-version.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -53,9 +54,10 @@ await test('drafts play, step back and forth, and export exactly what was played
   state = await edit(active(state).id, { add: [{ type: 'speed', ranges: seconds(200, 220), factor: 0.5 }, { type: 'subtitle', ranges: seconds(40, 90), text: '안녕하세요' }, { type: 'audio', ranges: seconds(0, 30), volume: 0 }] });
   step = active(state);
   assert.equal(step.durationFrames, 330); assert.equal(step.edits.length, 5);
-  assert.deepEqual(step.edits.find(item => item.type === 'subtitle').ranges, [{ frameIn: 40, frameOut: 60 }, { frameIn: 60, frameOut: 90 }]);
+  assert.deepEqual(step.edits.find(item => item.type === 'subtitle').ranges, [{ frameIn: 40, frameOut: 90 }]);
   const [caption] = step.graphics; assert.equal(step.graphics.length, 1);
-  assert.deepEqual([caption.x, caption.y, caption.w, caption.h], [32, 140, 256, 27]);
+  const { x, y, w, h } = captionLayout({ text: '안녕하세요' }, { width: WIDTH, height: HEIGHT });
+  assert.deepEqual([caption.x, caption.y, caption.w, caption.h], [x, y, w, h], 'the image stands where the app draws the caption while it is written');
   const image = await fetch(`${base}${caption.url}`); assert.equal(image.headers.get('content-type'), 'image/png'); await image.arrayBuffer();
 
   // A changed caption keeps its place in the list, and the older step keeps its own.
