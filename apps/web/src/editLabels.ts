@@ -1,4 +1,5 @@
-import type { DraftEdit, OpType, Version } from '../../../packages/core/types';
+import type { DraftEdit, OpType } from '../../../packages/core/types';
+export { versionName } from '../../../packages/core/drafts.mjs';
 import { duration } from './format';
 
 /** Speeds and levels offered as buttons. Any other value can come from a plan or a request and is shown as it is. */
@@ -14,8 +15,6 @@ const NAMES: Record<OpType, string> = { cut: '삭제', trim: '이 구간만', sp
 export const editName = (type: OpType) => NAMES[type];
 
 const removed = (edit: DraftEdit) => edit.sourceRanges.reduce((sum, range) => sum + range.frameOut - range.frameIn, 0);
-/** What a version is called wherever one is chosen: the original, a draft by its own name, or a rendered result. */
-export const versionName = (version: Pick<Version, 'draftId' | 'label' | 'number'>) => version.draftId ? version.label : version.number === 1 ? '원본' : `v${version.number} 편집본`;
 
 /** An edit in a few words, for lists, bars and tooltips. */
 export function editSummary(edit: DraftEdit): string {

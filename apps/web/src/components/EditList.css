@@ -4,7 +4,7 @@
 .rq-panel-switch > button:hover { color: var(--text); }
 .rq-panel-switch > button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgb(22 24 29 / 10%); }
 .rq-panel-switch small { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.edit-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.request-rail .request-panel.edit-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .edit-rows { flex: 1 1 auto; min-height: 0; margin: 0 -8px 0 0; padding: 0; overflow-y: auto; border-top: 1px solid var(--border); list-style: none; scrollbar-gutter: stable; }
 .edit-rows > li { display: flex; align-items: center; gap: 2px; padding-right: 4px; border-bottom: 1px solid var(--border); }
 .edit-rows > li:hover { background: var(--surface-soft); }

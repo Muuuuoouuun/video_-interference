@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { FolderOpen, ShieldCheck, Layers, Film, X, LoaderCircle, Info, ListChecks, Package, Keyboard, Trash2, RotateCcw, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SquarePen, CornerUpLeft, MoreHorizontal, Check, CircleCheck, CircleAlert, FileAudio, Image as ImageIcon, AudioLines, Clapperboard, ChevronDown } from 'lucide-react';
-import type { AppState, Attachment, BootstrapState, Comment, DraftEdit, Drawing, EditOp, FeedbackExportResult, FeedbackCategory, InterpretResult, LayerChangeInput, LayerChangeResult, RenderLayer, ReviewMarker, Version } from '../../../packages/core/types';
+import { FolderOpen, ShieldCheck, Layers, Film, X, LoaderCircle, Info, ListChecks, Package, Keyboard, Trash2, RotateCcw, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SquarePen, CornerUpLeft, MoreHorizontal, Check, CircleCheck, CircleAlert, FileAudio, Image as ImageIcon, AudioLines, Clapperboard, ChevronDown, Sparkles } from 'lucide-react';
+import type { AppState, Attachment, BootstrapState, Comment, Draft, DraftEdit, Drawing, EditOp, FeedbackExportResult, FeedbackCategory, InterpretResult, LayerChangeInput, LayerChangeResult, RenderLayer, ReviewMarker, Version } from '../../../packages/core/types';
 import { confirmedMutation } from '../../../packages/core/confirmed-mutation.mjs';
 import { shortcutKey } from '../../../packages/core/shortcut-key.mjs';
 import { projectComment } from '../../../packages/core/comment-projection.mjs';
-import { comparisonBase, isSameVersion } from '../../../packages/core/drafts.mjs';
+import { comparisonBase, headId, isSameVersion } from '../../../packages/core/drafts.mjs';
+import { hasPlan } from '../../../packages/core/edit-plan.mjs';
 import { followFrame, followRange } from '../../../packages/core/live-version.mjs';
 import { placeMarkers } from '../../../packages/core/review-markers.mjs';
 import { createProjectedRequestDraft, planPlayerCompose } from '../../../packages/core/request-draft.mjs';
@@ -23,6 +24,7 @@ import type { ComposerDraftAnchor } from '../../../packages/core/composer-draft.
 import { VideoWorkspace } from './components/VideoWorkspace';
 import { useTimelineClips } from './useTimelineClips';
 import { mergeHistory, useDrafts, type EditPlace } from './useDrafts';
+import { useOutsideDrafts } from './useOutsideDrafts';
 import { versionName } from './editLabels';
 import { DraftTabs } from './components/DraftTabs';
 import { EditList } from './components/EditList';
@@ -38,6 +40,7 @@ import './components/RequestContext.css';
 
 // Secondary surfaces load on first use, so opening a video does not wait for editing or generation code.
 const LayerPanel = lazy(() => import('./components/LayerPanel').then(module => ({ default: module.LayerPanel })));
+const PlanDialog = lazy(() => import('./components/PlanDialog').then(module => ({ default: module.PlanDialog })));
 const PremiereExportDialog = lazy(() => import('./components/PremiereExportDialog').then(module => ({ default: module.PremiereExportDialog })));
 const VertexImageDialog = lazy(() => import('./components/VertexImageDialog').then(module => ({ default: module.VertexImageDialog })));
 const VertexAudioDialog = lazy(() => import('./components/VertexAudioDialog').then(module => ({ default: module.VertexAudioDialog })));
@@ -100,8 +103,10 @@ export function App() {
   const [compare, setCompare] = useState(false);
   const [panel, setPanel] = useState<'feedback' | 'edits'>('feedback');
   const [showAssets, setShowAssets] = useState(false);
-  const [notice, showNotice] = useState<{ text: string; undo?: () => void } | null>(null);
-  const setNotice = useCallback((text: string, undo?: () => void) => showNotice(text ? { text, undo } : null), []);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [pastedPlan, setPastedPlan] = useState('');
+  const [notice, showNotice] = useState<{ text: string; action?: { label: string; run: () => void } } | null>(null);
+  const setNotice = useCallback((text: string, run?: () => void, label = '되돌리기') => showNotice(text ? { text, action: run && { label, run } } : null), []);
   const [lastSaved, setLastSaved] = useState<{ frameIn: number; frameOut: number; kind: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -121,7 +126,7 @@ export function App() {
     return state;
   }, []);
   useEffect(() => { void load().catch(e => setError((e as Error).message)); }, [load]);
-  useEffect(() => { if (!notice) return; const timeout = setTimeout(() => showNotice(null), notice.undo ? 9000 : 5000); return () => clearTimeout(timeout); }, [notice]);
+  useEffect(() => { if (!notice) return; const timeout = setTimeout(() => showNotice(null), notice.action ? 9000 : 5000); return () => clearTimeout(timeout); }, [notice]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
@@ -311,6 +316,30 @@ export function App() {
     if (opened) { setSelectedId(null); setPreviewOpId(null); }
     return opened;
   }, [openDraft, version?.id]);
+  const showDraft = useRef<(id: string) => void>(() => {});
+  showDraft.current = id => { const draft = data?.drafts.find(item => item.id === id), target = data?.versions.find(item => draft && item.id === headId(draft)); if (target) void selectVersion(target); };
+  const announceDrafts = useCallback((fresh: Draft[]) => {
+    const draft = fresh.at(-1)!;
+    setNotice(`‘${draft.label}’ 편집안${fresh.length > 1 ? ` 외 ${fresh.length - 1}개가` : '이'} 도착했습니다. 렌더 없이 바로 볼 수 있습니다.`, () => showDraft.current(draft.id), '열어 보기');
+  }, [setNotice]);
+  useOutsideDrafts({ data, paused: busy || loadingFile, onRefresh: drafts.onRefresh, onArrive: announceDrafts });
+  useEffect(() => {
+    // An AI's answer can be pasted anywhere in the app; a text field keeps what is pasted into it.
+    const paste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null, text = event.clipboardData?.getData('text/plain') ?? '';
+      if (event.defaultPrevented || target?.closest?.('input, textarea, select, [contenteditable], dialog, [role="dialog"]') || !hasPlan(text)) return;
+      event.preventDefault(); setPastedPlan(text); setPlanOpen(true);
+    };
+    window.addEventListener('paste', paste);
+    return () => window.removeEventListener('paste', paste);
+  }, []);
+  const closePlan = useCallback(() => { setPlanOpen(false); setPastedPlan(''); }, []);
+  const { onPlan } = drafts;
+  const openPlan = useCallback(async (answer: string, versionId: string) => {
+    const opened = await onPlan(answer, versionId);
+    if (opened) { closePlan(); setSelectedId(null); setPreviewOpId(null); setFeedbackPanelOpen(true); }
+    return opened;
+  }, [onPlan, closePlan]);
   const selectComment = useCallback((comment: Comment, rangeIndex?: number, reveal = false, focusFrame?: number) => {
     if (!data || !version || busy || loadingFile || composerActive || layerDraftOpen) return;
     setPreviewOpId(null); selectEdit(null);
@@ -526,7 +555,7 @@ export function App() {
   return <div className="app-shell">
     <header className="app-header">
       <div className="brand-block"><span className="wordmark">INTERFERENCE</span></div>
-      <div className="header-title"><span className="project-name" title={`${data.project.name} · ${data.asset.width} × ${data.asset.height} · 30 fps`}>{data.project.name}</span><DraftTabs drafts={drafts} version={version} disabled={busy || loadingFile} onOpen={target => void selectVersion(target)}/></div>
+      <div className="header-title"><span className="project-name" title={`${data.project.name} · ${data.asset.width} × ${data.asset.height} · 30 fps`}>{data.project.name}</span><DraftTabs drafts={drafts} version={version} disabled={busy || loadingFile} onOpen={target => void selectVersion(target)}/><button type="button" className="plan-trigger" onClick={() => setPlanOpen(true)} title="AI에게 피드백을 글로 보내고, 받은 답을 시안으로 엽니다. 답을 복사한 뒤 화면에 바로 붙여넣어도 됩니다."><Sparkles size={14}/>AI 편집안</button></div>
       <div className="header-actions">
         <HeaderMenu label="AI 생성" ariaLabel="AI 생성 메뉴" trailing={<ChevronDown size={14}/>}>
           <button className="quiet" onClick={() => setVertexImageOpen(true)} title="Vertex AI로 이미지를 생성합니다. 실행할 때만 모델을 호출합니다."><ImageIcon size={15}/>이미지 생성</button>
@@ -562,10 +591,11 @@ export function App() {
     <FeedbackTrashDialog open={trashOpen} comments={data.deletedComments ?? []} busy={busy || loadingFile} onClose={() => setTrashOpen(false)} onRestore={onRestoreComment}/>
     <FeedbackExportDialog open={exportOpen} busy={busy && exportInFlight.current} result={exportResult} error={exportError} onClose={() => { if (!exportInFlight.current) setExportOpen(false); }} onRetry={() => void exportFeedback()}/>
     {vertexDialogs}
+    <Deferred when={planOpen}><PlanDialog open={planOpen} state={data} version={version} pasted={pastedPlan} blocked={drafts.blocked} onClose={closePlan} onOpenPlan={openPlan}/></Deferred>
     <Deferred when={premiereOpen}><PremiereExportDialog open={premiereOpen} busy={busy && premiereInFlight.current} result={premiereResult} error={premiereError} onClose={() => { if (!premiereInFlight.current) setPremiereOpen(false); }} onRetry={() => void exportPremiere()}/></Deferred>
     {error ? <div className="feedback error" role="alert"><CircleAlert size={17} aria-hidden="true"/><span>{error}</span><button className="quiet" onClick={() => void load().then(() => setError('')).catch(e => setError((e as Error).message))}>다시 연결</button><button onClick={() => setError('')} aria-label="오류 메시지 닫기"><X size={16}/></button></div> : null}
     {importProgress ? <ImportProgress className="app-import-progress" state={importProgress} onCancel={importProgress.stage === 'finishing' ? undefined : cancelImport}/> : null}
-    {notice ? <div className="feedback notice" role="status"><CircleCheck size={17} aria-hidden="true"/><span>{notice.text}</span>{notice.undo ? <button className="feedback-undo" disabled={busy} onClick={() => { notice.undo?.(); showNotice(null); }}><RotateCcw size={14}/>되돌리기</button> : null}<button onClick={() => showNotice(null)} aria-label="알림 닫기"><X size={16}/></button></div> : null}
+    {notice ? <div className="feedback notice" role="status"><CircleCheck size={17} aria-hidden="true"/><span>{notice.text}</span>{notice.action ? <button className="feedback-undo" disabled={busy} onClick={() => { showNotice(null); notice.action?.run(); }}>{notice.action.label === '되돌리기' ? <RotateCcw size={14}/> : null}{notice.action.label}</button> : null}<button onClick={() => showNotice(null)} aria-label="알림 닫기"><X size={16}/></button></div> : null}
     {showAssets ? <div className="drawer-scrim" onClick={() => setShowAssets(false)}><section className="asset-drawer" role="dialog" aria-modal="true" aria-label="에셋 보관함" onClick={e => e.stopPropagation()}><div className="panel-heading"><h2>에셋 보관함</h2><button className="quiet" onClick={() => setShowAssets(false)} aria-label="에셋 보관함 닫기"><X size={18}/></button></div><p className="subtle">참고 자료와 영상에 넣을 에셋을 구분합니다.</p>{data.attachments.length === 0 ? <p>요청 작성 영역에서 이미지를 첨부하거나 음성을 녹음하세요.</p> : data.attachments.map(a => <a className="asset-row" href={a.mediaUrl} target="_blank" rel="noreferrer" key={a.id}>{a.mimeType.startsWith('image/') ? <img src={a.mediaUrl} alt=""/> : a.mimeType.startsWith('audio/') ? <FileAudio size={24}/> : <FileIcon/>}<div><strong>{a.name}</strong><small>{a.role === 'reference' ? '스타일 참고' : a.role === 'insert' ? '영상에 삽입' : editingMode ? '편집 지시 음성' : '음성 피드백'}</small></div></a>)}</section></div> : null}
   </div>;
 }

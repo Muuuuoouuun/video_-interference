@@ -27,9 +27,11 @@ import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia } from './timeline-clips
 import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../packages/core/timeline-clips.mjs';
 import { createDraftEditor } from './drafts.mjs';
 import { versionPicture } from './version-picture.mjs';
-import { findDraft } from '../../packages/core/drafts.mjs';
+import { findDraft, headId } from '../../packages/core/drafts.mjs';
 import { CAPTION_LOOKS, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN } from '../../packages/core/caption.mjs';
-import { readEditPlan } from '../../packages/core/edit-plan.mjs';
+import { planBase, readEditPlan } from '../../packages/core/edit-plan.mjs';
+import { planBrief } from '../../packages/core/plan-brief.mjs';
+import { askForPlan, planModelName } from './plan-model.mjs';
 import { createVertexImageJobs } from './vertex-image-jobs.mjs';
 import { createVertexAudioJobs } from './vertex-audio-jobs.mjs';
 import { createVertexVideoJobs } from './vertex-video-jobs.mjs';
@@ -70,8 +72,10 @@ const drafts = createDraftEditor({ data, save, uid, now, fail, graphicDirectory:
 await mkdir(join(storageRoot, 'media'), { recursive: true });
 await mkdir(join(storageRoot, 'jobs'), { recursive: true });
 
+/** How an AI tool on this computer starts the connection to this app and this storage folder. */
+const planTool = { command: process.execPath, args: ['--disable-warning=ExperimentalWarning', join(root, 'scripts', 'mcp-server.mjs'), '--port', String(port), '--storage', resolve(storageRoot)] };
 function publicState() {
-  const capabilities = { ffmpeg: true, interpreter: interpreterMode(), interpreterLabel: interpreterMode() === 'vertex' ? 'Vertex AI 설정됨 · 요청 해석 시 선택 장면 전송' : interpreterMode() === 'anthropic' ? 'Claude API 연결됨 · 승인 후 실행' : '로컬 규칙 해석 · AI API 미연결', transcription: Boolean(transcriptionConfig()), maxDurationSeconds: 600, fps: 30, supportedOps: ['cut', 'trim', 'speed', 'subtitle', 'overlay', 'audio', 'note'] };
+  const capabilities = { ffmpeg: true, interpreter: interpreterMode(), interpreterLabel: interpreterMode() === 'vertex' ? 'Vertex AI 설정됨 · 요청 해석 시 선택 장면 전송' : interpreterMode() === 'anthropic' ? 'Claude API 연결됨 · 승인 후 실행' : '로컬 규칙 해석 · AI API 미연결', transcription: Boolean(transcriptionConfig()), maxDurationSeconds: 600, fps: 30, supportedOps: ['cut', 'trim', 'speed', 'subtitle', 'overlay', 'audio', 'note'], planModel: planModelName(), planTool };
   if (!data.state) return { empty: true, capabilities };
   const comments = data.state.comments.filter(comment => !comment.deletedAt), ids = new Set(comments.map(comment => comment.id));
   return { ...data.state, versions: drafts.withEdits(data.state), drafts: data.state.drafts ?? [], markers: data.state.markers ?? [], clipMedia: data.state.clipMedia ?? [], clips: data.state.clips ?? [], clipRevision: data.state.clipRevision ?? 0, clipRender: data.state.clipRender ?? null, comments, deletedComments: data.state.comments.filter(comment => comment.deletedAt), ops: data.state.ops.filter(op => ids.has(op.commentId)), capabilities };
@@ -697,6 +701,8 @@ async function handleRequest(req, res) {
     const url = new URL(req.url, `http://127.0.0.1:${port}`), path = url.pathname;
     if (req.method === 'GET' && path === '/api/state') return json(res, 200, publicState());
     if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true, fps: 30, interpreter: interpreterMode() });
+    // What an open app looks at to notice a draft that a tool added.
+    if (req.method === 'GET' && path === '/api/pulse') return json(res, 200, { project: data.state?.project.id ?? null, drafts: data.state?.drafts?.length ?? 0 });
     if (req.method === 'GET' && path === '/api/import-status') return json(res, 200, importStatus ? { active: true, ...importStatus } : { active: false });
     if (req.method === 'GET' && path === '/api/vertex-image/jobs') return json(res, 200, await vertexImageJobs.list());
     if (req.method === 'POST' && path === '/api/vertex-image/jobs') {
@@ -801,15 +807,28 @@ async function handleRequest(req, res) {
     }
     if (req.method === 'POST' && path === '/api/edit-plans') {
       const { input, workspace } = await projectBody(req);
-      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['versionId', 'plan', 'check'].includes(key))) throw fail('편집안 요청 형식이 유효하지 않습니다.');
-      const version = readyVersion(workspace, input.versionId ?? workspace.project.activeVersionId);
-      if (!version) throw fail('편집안을 적용할 버전을 찾지 못했습니다.', 404);
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['versionId', 'plan', 'check', 'open'].includes(key)) || input.open !== undefined && typeof input.open !== 'boolean') throw fail('편집안 요청 형식이 유효하지 않습니다.');
+      const base = planBase(input.plan), version = readyVersion(workspace, input.versionId ?? base ?? workspace.project.activeVersionId);
+      if (!version) throw fail(base && !input.versionId ? '편집안의 기준 버전(base)이 이 프로젝트에 없습니다. base를 빼면 지금 열려 있는 버전에 적용합니다.' : '편집안을 적용할 버전을 찾지 못했습니다.', 404);
       const { plan, errors } = readEditPlan(input.plan, { durationFrames: version.durationFrames, feedbackIds: workspace.comments.filter(comment => !comment.deletedAt).map(comment => comment.id) });
       if (!plan) return json(res, 422, { error: `편집안을 고쳐야 합니다. ${errors.slice(0, 3).map(item => item.at ? `${item.at}: ${item.message}` : item.message).join(' ')}`, problems: errors });
       if (input.check) return json(res, 200, { ok: true, title: plan.title, editCount: plan.edits.length });
       // A plan never changes what is there. It always becomes a draft of its own that a person accepts or throws away.
-      const draft = await drafts.editDraft(workspace, { versionId: version.id, add: plan.edits, newDraft: true }, () => assertWorkspace(workspace), { interpreter: 'plan', proposal: { title: plan.title || 'AI 편집안' } });
-      return json(res, 200, { ...publicState(), draftId: draft.id });
+      const { open = true } = input, draft = await drafts.editDraft(workspace, { versionId: version.id, add: plan.edits, newDraft: true }, () => assertWorkspace(workspace), { interpreter: 'plan', proposal: { title: plan.title || 'AI 편집안' }, open });
+      // A tool gets the outcome in short. The app takes the whole state, like after any other edit.
+      return json(res, 200, open ? { ...publicState(), draftId: draft.id } : { ok: true, draftId: draft.id, label: draft.label, editCount: plan.edits.length, durationFrames: readyVersion(workspace, headId(draft)).durationFrames, baseDurationFrames: version.durationFrames });
+    }
+    if (req.method === 'POST' && path === '/api/edit-plans/ask') {
+      if (!req.headers.origin) throw fail('편집안 요청의 출처를 확인할 수 없습니다.', 403);
+      const { input, workspace } = await projectBody(req), { versionId, wish = '', voice = false } = input ?? {};
+      if (Object.keys(input ?? {}).some(key => !['versionId', 'wish', 'voice'].includes(key)) || typeof wish !== 'string' || wish.length > 1000 || typeof voice !== 'boolean') throw fail('편집안 요청 형식이 유효하지 않습니다.');
+      const version = readyVersion({ versions: drafts.withEdits(workspace) }, versionId);
+      if (!version) throw fail('편집안을 적용할 버전을 찾지 못했습니다.', 404);
+      if (!planModelName()) throw fail('연결된 AI 모델이 없습니다. 글을 복사해 쓰는 AI에 보내 주세요.', 409);
+      const controller = new AbortController(), disconnected = () => { if (!res.writableFinished) controller.abort(new DOMException('편집안 요청을 취소했습니다.', 'AbortError')); };
+      res.once('close', disconnected);
+      try { return json(res, 200, { answer: await askForPlan(planBrief(workspace, version, { wish, voice }).text, { signal: controller.signal }) }); }
+      finally { res.off('close', disconnected); }
     }
     const draftMatch = path.match(/^\/api\/drafts\/([\w-]+)$/);
     if (draftMatch && req.method === 'PATCH') {

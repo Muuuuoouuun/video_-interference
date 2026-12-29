@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AppState, Draft, DraftEdit, DraftPatch, EditRequest, Project, Version } from '../../../packages/core/types';
+import type { AppState, BootstrapState, Draft, DraftEdit, DraftPatch, EditRequest, Project, Version } from '../../../packages/core/types';
 import { findDraft, headId, listVersions } from '../../../packages/core/drafts.mjs';
 import { api } from './api';
 import { versionName } from './editLabels';
@@ -33,6 +33,10 @@ export interface DraftWorkspace {
   onNew: () => Promise<boolean>;
   /** Shows another version at the same scene. */
   onOpen: (version: Version) => Promise<boolean>;
+  /** Opens an AI's answer as a draft of its own, on the version it was written for. */
+  onPlan: (answer: string, versionId: string) => Promise<boolean>;
+  /** Takes in what a tool added meanwhile, without changing what is on screen. Answers with the drafts that are new. */
+  onRefresh: () => Promise<Draft[]>;
 }
 /** Undo and redo of drafts, with the time of the change they would take back so other histories can be mixed in. */
 export interface HistoryEntry { at: number; run: () => void }
@@ -114,6 +118,23 @@ export function useDrafts({ data, version, blocked, onState, onError, onNotice }
     return { state: { ...latest.current.data!, project }, place: { keepRange: true } };
   }).then(() => latest.current.version?.id === target.id), [run]);
 
+  const plan = useCallback((answer: string, versionId: string) => run(async () => {
+    const state = await api<AppState>('/api/edit-plans', 'POST', { plan: answer, versionId });
+    setChangedAt(Date.now());
+    return { state };
+  }), [run]);
+  const refresh = useCallback(() => {
+    const task = tail.current.then(async () => {
+      const state = await api<BootstrapState>('/api/state'), before = latest.current.data;
+      if ('empty' in state || state.project.id !== before?.project.id) return [];
+      const known = new Set(before.drafts.map(item => item.id)), next = { ...state, project: { ...state.project, activeVersionId: before.project.activeVersionId } };
+      latest.current.data = next; latest.current.onState(next);
+      return state.drafts.filter(item => !known.has(item.id) && !item.deletedAt);
+    }).catch(() => []);
+    tail.current = task;
+    return task;
+  }, []);
+
   const draft = findDraft(data?.drafts, version), edits = version?.edits ?? NO_EDITS;
   /** The place where feedback was written can be an earlier step; undo starts from what the draft shows now. */
   const current = draft && version && headId(draft) === version.id && !draft.deletedAt ? draft : undefined;
@@ -126,13 +147,13 @@ export function useDrafts({ data, version, blocked, onState, onError, onNotice }
     const moved = current ? movedAt.current.get(current.id) ?? 0 : 0;
     return {
       list: data ? listVersions(data.versions, data.drafts) : [], drafts: data?.drafts ?? [], draft, edits, selected, blocked,
-      onSelect: setSelectedKey, onEdit: edit, onPatch: patch, onNew: create, onOpen: open,
+      onSelect: setSelectedKey, onEdit: edit, onPatch: patch, onNew: create, onOpen: open, onPlan: plan, onRefresh: refresh,
       history: {
         undo: step((current?.head ?? 0) - 1, Math.max(moved, shown ? Date.parse(shown.createdAt) : 0)),
         redo: step((current?.head ?? 0) + 1, moved || (current ? Date.parse(current.updatedAt) : 0)), changedAt,
       },
     };
-  }, [data?.versions, data?.drafts, draft, current, edits, selected, blocked, edit, patch, create, open, changedAt]);
+  }, [data?.versions, data?.drafts, draft, current, edits, selected, blocked, edit, patch, create, open, plan, refresh, changedAt]);
 }
 const NO_EDITS: DraftEdit[] = [];
 

@@ -48,7 +48,8 @@ export interface TimelineClip { id: string; mediaId: string; versionId: string; 
 /** The one explicit export that combines a version with its clips. mode 'audio' keeps the picture as is and only mixes sound. */
 export interface ClipRender { id: string; versionId: string; versionNumber: number; signature: string; mode: 'audio' | 'video'; status: 'running' | 'completed' | 'failed' | 'canceled'; progress: number; mediaUrl?: string; error?: string; createdAt: string; completedAt?: string }
 export interface RenderJob { id: string; versionId: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled'; progress: number; cancelRequested?: boolean; error?: string; createdAt: string; completedAt?: string }
-export interface Capabilities { ffmpeg: boolean; interpreter: 'local-rules' | 'anthropic' | 'vertex'; interpreterLabel: string; transcription: boolean; maxDurationSeconds: number; fps: 30; supportedOps: OpType[] }
+export interface Capabilities { ffmpeg: boolean; interpreter: 'local-rules' | 'anthropic' | 'vertex'; interpreterLabel: string; transcription: boolean; maxDurationSeconds: number; fps: 30; supportedOps: OpType[];
+  /** Name of the connected model that can be asked for an edit plan; absent while none is connected. */ planModel?: string; /** How an AI tool on this computer starts the connection to this app. */ planTool?: { command: string; args: string[] } }
 export interface AppState { project: Project; asset: Asset; versions: Version[]; drafts: Draft[]; comments: Comment[]; deletedComments?: Comment[]; ops: EditOp[]; jobs: RenderJob[]; attachments: Attachment[]; markers: ReviewMarker[]; clipMedia: ClipMedia[]; clips: TimelineClip[]; clipRevision: number; clipRender: ClipRender | null; capabilities: Capabilities }
 export interface EmptyState { empty: true; capabilities: Capabilities }
 export type BootstrapState = AppState | EmptyState;

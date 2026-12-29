@@ -4,6 +4,7 @@ export const EDIT_SPEEDS: readonly number[];
 export function headId(draft: Draft): string;
 export function findDraft(drafts: Draft[] | undefined, version: Version | undefined | null): Draft | undefined;
 export function isSameVersion(left: Version | undefined | null, right: Version | undefined | null): boolean;
+export function versionName(version: Pick<Version, 'draftId' | 'label' | 'number'>): string;
 export function listVersions(versions: Version[], drafts?: Draft[]): Version[];
 export function comparisonBase(version: Version | undefined, versions: Version[], drafts?: Draft[]): Version | undefined;
 export function addStep(draft: Pick<Draft, 'steps' | 'head'>, versionId: string): { steps: string[]; head: number; dropped: string[] };

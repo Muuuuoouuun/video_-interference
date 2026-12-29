@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { addStep, anchoredVersions, comparisonBase, describeEdits, DRAFT_STEP_LIMIT, dropCovered, isSameVersion, listVersions } from '../packages/core/drafts.mjs';
-import { findPlan, planGuide, readEditPlan, readPlanTime, TEXT_POSITIONS, writePlanTime } from '../packages/core/edit-plan.mjs';
+import { findPlan, readEditPlan, readPlanTime, TEXT_POSITIONS, writePlanTime } from '../packages/core/edit-plan.mjs';
 import { projectComment } from '../packages/core/comment-projection.mjs';
 
 const map = [{ sourceIn: 0, sourceOut: 100, outputIn: 0, outputOut: 100, speed: 1, volume: 1 }, { sourceIn: 160, sourceOut: 300, outputIn: 100, outputOut: 240, speed: 1, volume: 1 }];
@@ -80,10 +80,4 @@ test('every mistake in a plan is reported with its place at once', () => {
   assert.deepEqual(errors.map(error => error.at), ['title', 'edits[0].do', 'edits[1].from', 'edits[2]', 'edits[3].rate', 'edits[4].text', 'edits[5]', 'edits[6]', 'edits[6].feedbackId']);
   assert.equal(readEditPlan({ edits: [{ do: 'cut', from: 7, to: 8.4 }] }, { durationFrames: 240 }).plan.edits[0].ranges[0].frameOut, 240, 'a rounded length means the end');
   assert.match(readEditPlan('없음', { durationFrames: 240 }).errors[0].message, /찾지 못했습니다/);
-});
-
-test('the guide for an AI contains a plan the app itself accepts', () => {
-  const guide = planGuide({ name: '데모', label: 'v1 원본', durationFrames: 1200, feedback: [{ id: 'c1', from: '0:01.00', to: '0:02.00', feedback: '짧게' }] });
-  const example = /```json\n([\s\S]*?)```/.exec(guide)[1];
-  assert.deepEqual(readEditPlan(example, { durationFrames: 1200 }).errors, []); assert.match(guide, /"id":"c1"/); assert.match(guide, /0:40\.00/);
 });

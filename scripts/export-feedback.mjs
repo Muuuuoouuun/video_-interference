@@ -1,9 +1,9 @@
-import { cp, readFile, stat } from 'node:fs/promises';
-import { DatabaseSync } from 'node:sqlite';
+import { cp, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareFeedbackExport } from '../apps/worker/feedback-export.mjs';
 import { listVersions } from '../packages/core/drafts.mjs';
+import { readWorkspace } from './workspace-reader.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const formats = new Set(['summary', 'jsonl', 'md', 'json', 'vtt', 'paths']);
@@ -38,20 +38,6 @@ function options(args) {
     else result.storage = resolve(value);
   }
   return result;
-}
-
-/** A read-only snapshot never runs the worker's startup recovery, so a live worker's jobs stay untouched. */
-async function readWorkspace(storage) {
-  const path = join(storage, 'project.sqlite');
-  try { await stat(path); } catch { throw new Error(`앱 저장 폴더에서 프로젝트를 찾지 못했습니다: ${path}`); }
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const record = db.prepare('SELECT data FROM workspace WHERE id = 1').get();
-    if (!record) throw new Error('저장된 프로젝트가 없습니다. 앱에서 영상을 먼저 열어 주세요.');
-    const data = JSON.parse(record.data);
-    if (!data.state) throw new Error('저장된 프로젝트가 없습니다. 앱에서 영상을 먼저 열어 주세요.');
-    return data;
-  } finally { db.close(); }
 }
 
 async function readObservations(paths) {

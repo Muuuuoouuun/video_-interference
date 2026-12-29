@@ -9,7 +9,9 @@
     "build": "node scripts/build.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:gemini": "node --env-file-if-exists=.env.local scripts/test-gemini-feedback.mjs",
-    "export": "node --disable-warning=ExperimentalWarning scripts/export-feedback.mjs"
+    "export": "node --disable-warning=ExperimentalWarning scripts/export-feedback.mjs",
+    "plan": "node --disable-warning=ExperimentalWarning scripts/edit-plan.mjs",
+    "mcp": "node --disable-warning=ExperimentalWarning scripts/mcp-server.mjs"
   },
   "dependencies": {
     "google-auth-library": "^11.3.4",

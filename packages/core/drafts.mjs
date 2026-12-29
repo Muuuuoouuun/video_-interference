@@ -12,6 +12,9 @@ export const findDraft = (drafts, version) => version?.draftId ? drafts?.find(dr
 /** Steps of one draft are one version to the person looking at it. */
 export const isSameVersion = (left, right) => Boolean(left && right && (left.id === right.id || (left.draftId && left.draftId === right.draftId)));
 
+/** What a version is called wherever one is chosen: the original, a draft by its own name, or a rendered result. */
+export const versionName = version => version.draftId ? version.label : version.number === 1 ? '원본' : `v${version.number} 편집본`;
+
 /** What a version list offers: every rendered version, and each draft once, as it is now. */
 export function listVersions(versions, drafts = []) {
   const heads = new Set(drafts.filter(draft => !draft.deletedAt).map(headId));

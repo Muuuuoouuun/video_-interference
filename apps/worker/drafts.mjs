@@ -95,7 +95,7 @@ export function createDraftEditor({ data, save, uid, now, fail, graphicDirectory
     for (const id of ids) if (!kept.has(id)) { workspace.versions = workspace.versions.filter(version => version.id !== id); delete data.snapshots[id]; }
   }
 
-  function editDraft(workspace, input, assertCurrent, { interpreter = 'manual', proposal } = {}) {
+  function editDraft(workspace, input, assertCurrent, { interpreter = 'manual', proposal, open = true } = {}) {
     return inOrder(async () => {
       assertCurrent();
       const lists = ['add', 'change', 'remove', 'opIds'];
@@ -139,7 +139,7 @@ export function createDraftEditor({ data, save, uid, now, fail, graphicDirectory
         draft = { id: draftId, number, label, baseVersionId: version.id, steps: steps.map(step => step.version.id), head: steps.length - 1, createdAt: now(), updatedAt: now(), ...(proposal ? { proposal: { title: proposal.title, editCount: added.length, createdAt: now() } } : {}) };
         (workspace.drafts ??= []).push(draft);
       }
-      workspace.project.activeVersionId = headId(draft);
+      if (open) workspace.project.activeVersionId = headId(draft);
       prune(workspace, dropped); settleRequests(workspace, draft); save();
       return draft;
     });

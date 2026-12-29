@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Muuuuoouuun/video_-interference/schema/edit-plan.schema.json",
+  "title": "영상 편집안 v1",
+  "description": "AI나 도구가 앱에 내는 편집 목록입니다. 앱은 새 시안으로만 열며, 쓸지는 사람이 재생해 보고 정합니다. 시간은 모두 base 버전의 시간이라 앞에서 삭제해도 뒤 편집의 시간은 바뀌지 않습니다.",
+  "type": "object",
+  "required": ["edits"],
+  "properties": {
+    "kind": { "const": "video-edit-plan" },
+    "schemaVersion": { "const": 1 },
+    "base": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "시간의 기준이 되는 버전. 받은 글에 있는 값을 그대로 적습니다. 없으면 지금 열려 있는 버전입니다." },
+    "title": { "type": "string", "maxLength": 80, "description": "시안 이름" },
+    "edits": {
+      "type": "array", "minItems": 1, "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["do", "from", "to"],
+        "additionalProperties": false,
+        "properties": {
+          "do": { "enum": ["cut", "keep", "speed", "volume", "text"], "description": "cut 삭제, keep 이 구간들만 남기기, speed 배속, volume 음량, text 자막" },
+          "from": { "$ref": "#/$defs/time" },
+          "to": { "$ref": "#/$defs/time" },
+          "rate": { "type": "number", "minimum": 0.25, "maximum": 4, "description": "speed: 원본 속도 기준 배율" },
+          "gain": { "type": "number", "minimum": 0, "maximum": 2, "description": "volume: 0은 음소거, 1은 원래 크기" },
+          "text": { "type": "string", "maxLength": 300, "pattern": "\\S", "description": "text: 자막 문구" },
+          "position": { "enum": ["bottom", "center", "top"], "description": "text: 자막 위치, 기본 bottom" },
+          "color": { "type": "string", "pattern": "^#[A-Fa-f0-9]{6}$", "description": "text: 글자 색" },
+          "size": { "type": "number", "minimum": 0.5, "maximum": 3, "description": "text: 글자 크기 배율, 1이 보통" },
+          "why": { "type": "string", "maxLength": 500, "description": "편집한 이유" },
+          "feedbackId": { "type": "string", "description": "이 편집이 처리한 피드백의 id" }
+        },
+        "allOf": [
+          { "if": { "properties": { "do": { "const": "speed" } }, "required": ["do"] }, "then": { "required": ["rate"] }, "else": { "properties": { "rate": false } } },
+          { "if": { "properties": { "do": { "const": "volume" } }, "required": ["do"] }, "then": { "required": ["gain"] }, "else": { "properties": { "gain": false } } },
+          { "if": { "properties": { "do": { "const": "text" } }, "required": ["do"] }, "then": { "required": ["text"] }, "else": { "properties": { "text": false, "position": false, "color": false, "size": false } } }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "time": {
+      "description": "\"분:초.소수\"(\"1:23.5\"), 초(83.5) 또는 30fps 프레임(\"2505f\")",
+      "anyOf": [
+        { "type": "number", "minimum": 0 },
+        { "type": "string", "pattern": "^\\s*(?:\\d+[fF]|(?:(?:\\d+:)?\\d+:)?\\d+(?:\\.\\d+)?[sS]?)\\s*$" }
+      ]
+    }
+  }
+}
