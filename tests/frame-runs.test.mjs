@@ -30,6 +30,13 @@ test('mapLimit keeps input order, bounds concurrency and stops siblings after th
   assert.deepEqual(settled.sort(), [1, 2], 'started siblings settle before the failure is reported');
   const outer = new AbortController(); outer.abort(new Error('canceled'));
   await assert.rejects(mapLimit([1], 1, async (item, index, signal) => { signal.throwIfAborted(); }, outer.signal), /canceled/);
+  const stop = new AbortController(), started = [];
+  await assert.rejects(mapLimit([1, 2, 3], 1, async item => {
+    started.push(item);
+    stop.abort(new Error('user stopped'));
+  }, stop.signal), /user stopped/);
+  assert.deepEqual(started, [1], 'a task that returns normally after cancellation must not start the next one');
+  await assert.rejects(mapLimit([], 1, async () => {}, stop.signal), /user stopped/);
 });
 
 test('multi-run native extraction returns the exact frames of a decode from frame zero', async t => {

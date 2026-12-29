@@ -11,6 +11,7 @@ import { COMPOSER_DRAFT_KEY, decodeComposerDraft, encodeComposerDraft, type Comp
 import { AttachmentGallery } from './AttachmentGallery';
 import { SubmitTextarea } from './SubmitTextarea';
 import { FeedbackCategoryChips } from './FeedbackCategory';
+import { QuickFeedback, type FeedbackPreset } from './QuickFeedback';
 import './Composer.css';
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 const PLACEHOLDERS: Record<FeedbackCategory | 'note', string> = {
@@ -22,7 +23,7 @@ const PLACEHOLDERS: Record<FeedbackCategory | 'note', string> = {
 };
 export interface RequestAnchor { in: number; out: number; contextFrame?: number; drawings?: Drawing[] }
 export interface RequestOptions { kind: 'request' | 'note'; category?: FeedbackCategory; interpretNow: boolean; sceneDescription?: string }
-interface Props { range: { in: number; out: number }; currentFrame:number; drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
+interface Props { onQuickFeedback?: (preset: FeedbackPreset) => void; range: { in: number; out: number }; currentFrame:number; drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
 function readStoredDraft(versionId?: string, durationFrames?: number): ComposerDraft | null {
   if (!versionId) return null;
   try { return decodeComposerDraft(window.localStorage.getItem(COMPOSER_DRAFT_KEY), versionId, durationFrames); } catch { return null; }
@@ -30,7 +31,7 @@ function readStoredDraft(versionId?: string, durationFrames?: number): ComposerD
 function writeStoredDraft(raw: string | null) {
   try { if (raw) window.localStorage.setItem(COMPOSER_DRAFT_KEY, raw); else window.localStorage.removeItem(COMPOSER_DRAFT_KEY); } catch { /* Drafts still work in memory without storage. */ }
 }
-export function Composer({ range, currentFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
+export function Composer({ onQuickFeedback, range, currentFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
   // A typed draft survives reloads and crashes. Recovery is offered, never applied silently, so the anchor stays explicit.
   const [recovery, setRecovery] = useState<ComposerDraft | null>(() => readStoredDraft(draftVersionId, durationFrames));
   const lastStoredDraft = useRef<string | null | undefined>(null);
@@ -207,6 +208,7 @@ export function Composer({ range, currentFrame, drawingContextFrame, drawings, b
     </div>
     {drawings.length > 0 ? <div className="composer-drawing-context"><PencilLine size={12}/><span>그림 {drawings.length}개 · {drawingGroups.length}개 장면{drawingGroups.some(group => group.frame < displayedRange.in || group.frame >= displayedRange.out) ? ' · 다른 시점의 참고 그림 포함' : ''}</span></div> : null}
     <label className="composer-feedback-field"><SubmitTextarea rows={2} maxHeight={176} onSubmit={() => void submit()} onEscape={() => textareaRef.current?.blur()} aria-keyshortcuts="Enter" disabled={busy || saving} ref={textareaRef} aria-label={kind === 'note' ? '메모 내용' : '피드백 내용'} placeholder={PLACEHOLDERS[kind === 'note' ? 'note' : category]} maxLength={5000} value={text} onFocus={() => onBeginWriting?.()} onChange={event => setText(event.target.value)}/></label>
+    {onQuickFeedback && !hasDraft && !recovery && kind === 'request' && !interpretNow ? <QuickFeedback disabled={anchorLocked} range={!usingPoint} onSave={onQuickFeedback}/> : null}
     <AttachmentGallery attachments={attachments} disabled={busy || saving || uploading || recording || requestingMicrophone || Boolean(pendingVoice)} onRemove={id => setAttachments(items => items.filter(item => item.id !== id))}/>
     {uploadingImage ? <div className="composer-upload-status" role="status"><LoaderCircle size={14} className="spinning"/>이미지를 첨부하고 있습니다…</div> : null}
     {recording || requestingMicrophone ? <div className={`composer-voice-active${recording ? ' is-recording' : ''}`} role="status"><span>{recording ? <span className="composer-rec-dot" aria-hidden="true"/> : <LoaderCircle size={14} className="spinning"/>}{recording ? <>녹음 중 <strong className="composer-rec-time" aria-label={`녹음 ${duration(recordSeconds)}, 최대 ${duration(VOICE_MAX_SECONDS)}`}>{duration(recordSeconds)} / {duration(VOICE_MAX_SECONDS)}</strong> · 시작한 시간과 그림 고정</> : '마이크 권한을 확인하고 있습니다…'}</span>{recording ? <button type="button" onClick={() => void toggleRecording()} aria-label="녹음 종료"><Square size={12}/>녹음 종료</button> : null}</div> : null}

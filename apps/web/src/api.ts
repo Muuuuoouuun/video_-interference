@@ -11,10 +11,10 @@ function readResult<T>(status: number, ok: boolean, text: string, fallback: stri
   return value as T;
 }
 
-export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
-  try { response = await fetch(path, { method, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); }
-  catch { throw new Error(OFFLINE); }
+  try { response = await fetch(path, { method, signal, headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }); }
+  catch { signal?.throwIfAborted(); throw new Error(OFFLINE); }
   return readResult<T>(response.status, response.ok, await response.text(), '작업을 완료하지 못했습니다.');
 }
 

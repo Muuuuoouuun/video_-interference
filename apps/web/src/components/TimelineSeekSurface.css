@@ -1,3 +1,28 @@
+.vi-timeline-window { display: contents; }
+.vi-timeline-window[data-focused="true"] {
+  display: block;
+  overflow: auto hidden;
+  max-width: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent) var(--surface-muted);
+  overscroll-behavior-inline: contain;
+  overflow-anchor: none;
+  padding-bottom: 3px;
+}
+.vi-timeline-window[data-focused="true"] .vi-timeline-ruler {
+  overflow: hidden;
+  background: linear-gradient(to right, var(--border-strong) 1px, transparent 1px) left bottom / var(--vi-frame-width) 4px repeat-x;
+}
+.vi-timeline-window[data-focused="true"] .vi-timeline {
+  background-color: var(--accent-soft);
+  background-image: linear-gradient(to right, var(--accent-border) 1px, transparent 1px),
+    linear-gradient(to right, #506da91c 1px, transparent 1px);
+  background-size: var(--vi-second-width) 100%, var(--vi-frame-width) 38%;
+  background-repeat: repeat-x;
+  background-position: left bottom;
+}
+.vi-review-toolbar .vi-focus-time { height: 28px; background: var(--surface); border-color: var(--border); border-radius: 6px; font-size: 12px; }
+.vi-review-toolbar .vi-focus-time[aria-pressed="true"] { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .vi-timeline-seek-surface { position: relative; touch-action: none; user-select: none; cursor: crosshair; }
 .vi-timeline-seek-surface[data-disabled="true"], .vi-timeline-seek-surface[data-disabled="true"] .vi-timeline { cursor: default; }
 .vi-timeline-seek-surface > .vi-timeline-ruler:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }

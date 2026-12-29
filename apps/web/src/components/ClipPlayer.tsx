@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ClipMedia } from '../../../../packages/core/types';
+import type { ClipPreview } from '../clipPreview';
+import { useLocalMedia } from '../useLocalMedia';
 import type { CSSProperties, Ref, RefObject } from 'react';
 import type { InsertState, SequenceClock } from '../../../../packages/core/sequence-clock.mjs';
 import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
 import { CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
+import type { EffectCues } from './useEffectCues';
 import './TimelineClips.css';
 
 /** What the workspace asks of the player while an inserted video is the clock. */
@@ -12,6 +16,8 @@ export interface ClipStage {
   insert: (id: string) => InsertState;
 }
 interface Props {
+  cues: EffectCues;
+  bypassId: string | null;
   videoRef: RefObject<TimelineMedia | null>;
   stageRef: Ref<ClipStage>;
   clock: SequenceClock;
@@ -21,6 +27,8 @@ interface Props {
   onInsertTime: () => void;
   /** Every clip of the version on screen, back to front, on the joined timeline. */
   clips: ResolvedClip[];
+  preview?: ClipPreview | null;
+  media: ClipMedia[];
   position: number;
   muted: boolean;
   /** Box of the version's picture inside the viewer. */
@@ -42,17 +50,28 @@ const FOLLOWED_EVENTS = ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiti
 
 interface ElementProps {
   clip: ResolvedClip; muted: boolean;
+  local?: File; converted: boolean;
   register: (id: string, element: HTMLMediaElement) => () => void;
   onReady: () => void; onSettled: (id: string) => void; onFailed: (id: string) => void; onTime: (id: string) => void;
 }
-function ClipElement({ clip, muted, register, onReady, onSettled, onFailed, onTime }: ElementProps) {
+
+function ClipElement({ clip, muted, local, converted, register, onReady, onSettled, onFailed, onTime }: ElementProps) {
   const ref = useRef<HTMLMediaElement>(null);
   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
-  const shared = { src: clip.mediaUrl, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: () => onFailed(clip.id), onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
+  // Retain one decoder while a compatible file finishes saving. A transcoded
+  // file or failed local decode switches to the validated copy instead.
+  const [initial, setInitial] = useState(local);
+  const file = converted ? undefined : initial;
+  useLocalMedia(ref, file);
+  const error = () => {
+    if (file) setInitial(undefined);
+    else if (clip.mediaUrl) onFailed(clip.id);
+  };
+  const shared = { src: file ? undefined : clip.mediaUrl || undefined, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: error, onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
   if (clip.kind === 'audio') return <audio ref={ref as RefObject<HTMLAudioElement>} {...shared}/>;
   const { x, y, w, h } = clip.region ?? CLIP_FULL_REGION;
   return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture
-    style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}/>;
+    style={{ objectFit: clip.fit ?? 'contain', left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}/>;
 }
 
 /**
@@ -60,7 +79,7 @@ function ClipElement({ clip, muted, register, onReady, onSettled, onFailed, onTi
  * timeline: after every event and on every frame each clip is told where it should be, so play, seek, loop and speed
  * need no extra wiring. Nothing is encoded; the browser mixes the sound and stacks the picture.
  */
-export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime, clips, position, muted, style }: Props) {
+export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunning, onInsertTime, clips, preview, media, position, muted, style }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const elements = useRef(new Map<string, HTMLMediaElement>());
   const playback = useRef(new Map<string, Playback>());
@@ -70,7 +89,12 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
   latest.current = clips;
   const [blocked, setBlocked] = useState(false);
   const [failedId, setFailedId] = useState<string | null>(null);
-  const near = clipsNear(clips, position);
+  const near = useMemo(() => clipsNear(clips, position), [clips, position]);
+  const converted = useMemo(() => new Set(media.filter(item => item.prepared === 'converted').map(item => item.id)), [media]);
+  // Keep bypassed decoders moving so releasing the key needs no seek or reload.
+  const audible = useMemo(() => bypassId ? clips.filter(clip => clip.id !== bypassId) : clips, [clips, bypassId]);
+  const mix = useRef({ audible, bypassId });
+  mix.current = { audible, bypassId };
 
   const memory = useCallback((id: string) => {
     let entry = playback.current.get(id);
@@ -100,11 +124,17 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     const playing = insert ? running && (insert.moving || insert.broken) : !video.paused && !video.ended && !video.seeking && video.readyState >= HAVE_FUTURE_DATA;
     const following = insert?.moving && Math.abs(insert.seconds - clock.offset) <= FOLLOW_SECONDS;
     if (stage.current) stage.current.dataset.covering = String(Boolean(gap));
-    const level = gap ? 0 : originalGain(latest.current, seconds);
+    const level = gap ? 0 : originalGain(mix.current.audible, seconds);
     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
     for (const clip of latest.current) {
-      const element = elements.current.get(clip.id), entry = memory(clip.id);
-      if (!element || entry.failed) continue;
+      const element = elements.current.get(clip.id);
+      if (!element) continue;
+      const entry = memory(clip.id);
+      if (entry.failed) continue;
+      if (cues.heard.has(clip.id)) {
+        if (seconds >= clip.frameIn / 30 && seconds < clip.frameOut / 30 && running) continue;
+        cues.heard.delete(clip.id);
+      }
       if (entry.starting && !element.paused && element.currentTime > entry.starting.from) {
         const waited = (performance.now() - entry.starting.at) / 1000 - (element.currentTime - entry.starting.from) / element.playbackRate;
         startSeconds.current = Math.max(0, Math.min(MAX_START_SECONDS, waited)); entry.starting = null;
@@ -114,8 +144,9 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
       const at = leading && following ? Math.min((clip.frameOut - 0.5) / 30, clip.frameIn / 30 + insert.seconds) : seconds;
       const plan = planClipPlayback(clip, { seconds: at, playing: leading ? running : playing, mediaTime: element.currentTime, mediaPaused: element.paused, mediaSeeking: element.seeking, correcting: entry.correcting, startLead: startSeconds.current * video.playbackRate });
       entry.correcting = plan.correcting;
-      if (Math.abs(element.volume - plan.gain) > 0.001) element.volume = plan.gain;
-      const visibility = plan.active ? 'visible' : 'hidden';
+      const bypassed = clip.id === mix.current.bypassId, gain = bypassed ? 0 : plan.gain;
+      if (Math.abs(element.volume - gain) > 0.001) element.volume = gain;
+      const visibility = plan.active && !bypassed ? 'visible' : 'hidden';
       if (clip.kind === 'video' && element.style.visibility !== visibility) element.style.visibility = visibility;
       const rate = Math.max(MIN_RATE, Math.min(MAX_RATE, video.playbackRate * plan.rate));
       if (Math.abs(element.playbackRate - rate) > 0.001) element.playbackRate = rate;
@@ -132,7 +163,7 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
       }
       else if (!plan.play && !element.paused) { entry.starting = null; element.pause(); }
     }
-  }, [clock, insertState, isRunning, memory, start, videoRef]);
+  }, [clock, cues, insertState, isRunning, memory, start, videoRef]);
 
   const follow = useCallback(() => {
     if (animation.current !== null) return;
@@ -160,7 +191,7 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     };
   }, [update, videoRef]);
   const loaded = near.map(clip => clip.id).join();
-  useLayoutEffect(() => { sync(); }, [sync, clips, loaded]);
+  useLayoutEffect(() => { sync(); }, [sync, clips, loaded, bypassId]);
 
   const register = useCallback((id: string, element: HTMLMediaElement) => {
     elements.current.set(id, element);
@@ -184,7 +215,9 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
   const failedClip = clips.find(clip => clip.id === failedId);
   return <>
     <div className="vi-clip-stage" ref={stage} style={style} aria-hidden="true">
-      {near.map(clip => <ClipElement key={clip.id} clip={clip} muted={muted} register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
+      {near.map(clip => <ClipElement key={clip.id} clip={clip} muted={muted}
+        local={preview?.clip.id === clip.id ? preview.file : undefined} converted={converted.has(clip.mediaId)}
+        register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
     </div>
     {blocked ? <button type="button" className="vi-clip-unblock" onClick={allowSound}>브라우저가 얹은 소리를 막았습니다 · 눌러서 켜기</button>
       : failedClip ? <p className="vi-clip-unblock" role="alert">‘{failedClip.name}’을 재생하지 못했습니다. 클립을 지우고 다시 얹어 주세요.</p> : null}

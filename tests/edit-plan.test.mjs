@@ -12,6 +12,25 @@ const draft = { ...original, id: 'd1', number: 2, draftId: 'draft', live: true, 
 const comment = (id, frameIn, frameOut, text, extra = {}) => ({ id, versionId: 'v1', frameIn, frameOut, contextFrame: frameIn, kind: 'request', text, drawings: [], attachmentIds: [], sourceRanges: [{ frameIn, frameOut }], ...extra });
 const cut = { do: 'cut', from: 0, to: 1 };
 
+test('a focused brief keeps the original comment number, never includes unrelated transcripts, and can revise an answer', () => {
+  const state = { project: { name: '쇼츠' }, versions: [original, draft], comments: [
+    comment('unrelated', 60, 90, '보내면 안 되는 메모', { voiceAssetId: 'voice' }),
+    comment('focus', 640, 680, '두 번째 자막'),
+    comment('removed', 340, 370, '잘린 장면'),
+  ], attachments: [{ id: 'voice', transcript: { text: '비공개 녹취' } }] };
+  const brief = planBrief(state, draft, { feedbackId: 'focus', voice: true });
+  assert.deepEqual([brief.feedback, brief.hidden, brief.voices], [1, 0, 0]);
+  assert.match(brief.text, /"id":"focus","number":2/);
+  assert.doesNotMatch(brief.text, /비공개 녹취|보내면 안 되는 메모|잘린 장면|## 이전 편집안/);
+  assert.equal(planBrief(state, draft, { feedbackId: 'removed' }).feedback, 0);
+  const revision = JSON.stringify({ base: draft.id, edits: [{ do: 'cut', from: 0, to: 999 }] });
+  const revised = planBrief(state, draft, { feedbackId: 'focus', revision, wish: '시간 고치기' });
+  assert.ok(revised.text.includes(JSON.stringify(revision)));
+  assert.match(revised.text, /시간 고치기/);
+  const problems = readEditPlan(revision, { durationFrames: draft.durationFrames }).errors;
+  assert.ok(problems.length && revised.text.endsWith(planProblems(problems)));
+});
+
 test('the guide shows a plan the app itself accepts, and is never mistaken for an answer', () => {
   const guide = planGuide({ name: '데모', label: '원본', base: 'v1', durationFrames: 1200, feedback: [{ id: 'c1', from: '0:01.00', to: '0:02.00', feedback: '짧게' }] });
   const example = JSON.parse(/```json\n([\s\S]*?)```/.exec(guide)[1]);

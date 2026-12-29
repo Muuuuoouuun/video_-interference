@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useMemo, useRef } from 'react';
 import { Clapperboard, Film, Music } from 'lucide-react';
 import { isInsert, layoutClipLanes, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import { added, time } from '../format';
@@ -10,27 +10,30 @@ import './TimelineClips.css';
 const HINT = `양 끝을 드래그해 자르기 · ${ALT} + ← → 1프레임 · S 나누기 · Delete 지우기`;
 
 /** Laid music and video as bars under the filmstrip. Drag to move, drag an edge to trim; the player follows live. */
-export function ClipLanes({ label, ...props }: ClipDragProps & { /** Time shown for a joined frame. */ label: (position: number) => string }) {
+export function ClipLanes({ label, lanes, onReview, ...props }: ClipDragProps & {
+  label: (position: number) => string;
+  lanes: ReturnType<typeof layoutClipLanes>;
+  onReview: (clip: ResolvedClip) => void;
+}) {
   const { clips, selectedId, draggingId, axis, disabled, onSelect } = props;
   const root = useRef<HTMLDivElement>(null), dragEvents = useClipDrag(root, props);
-  // A clip keeps its row while it is dragged, so the bar never jumps away from the pointer.
-  const lanes = useRef<ReturnType<typeof layoutClipLanes>>([]);
-  if (!draggingId) lanes.current = layoutClipLanes(clips.filter(clip => !isInsert(clip)));
-  const byId = new Map(clips.map(clip => [clip.id, clip]));
+  const byId = useMemo(() => new Map(clips.map(clip => [clip.id, clip])), [clips]);
   return <div className="vi-clip-lanes" ref={root} role="group" aria-label="얹은 음악과 영상">
-    {lanes.current.map((lane, index) => <div className="vi-clip-lane" key={`${lane.kind}-${index}`} data-kind={lane.kind}>
+    {lanes.map((lane, index) => <div className="vi-clip-lane" key={`${lane.kind}-${index}`} data-kind={lane.kind}>
       {lane.clips.map(({ id }) => {
         const clip = byId.get(id);
         if (!clip) return null;
         const range = `${label(clip.frameIn)}–${label(clip.frameOut)}`, dragging = draggingId === id;
+        const caption = clip.kind === 'audio' ? clip.name.replace(/^효과음 · (.+)\.wav$/, '$1') : clip.name;
         return <div key={id} className="vi-clip" role="button" tabIndex={disabled ? -1 : 0} data-kind={clip.kind} data-selected={selectedId === id} data-dragging={dragging}
           aria-pressed={selectedId === id} aria-label={`${clip.kind === 'video' ? '영상' : '음악'} 클립 ${clip.name}, ${range}`}
-          title={`${clip.name} · ${range}\n드래그해 옮기기 · ${HINT}`}
+          title={`${clip.name} · ${range}\n더블클릭으로 앞뒤 재생 · 드래그해 옮기기 · ${HINT}`}
           style={{ left: axisPercent(axis, clip.frameIn), width: axisPercent(axis, clip.frameOut - clip.frameIn) }}
           {...dragEvents(clip)}
+          onDoubleClick={event => { event.stopPropagation(); if (!disabled) onReview(clip); }}
           onKeyDown={event => { if (event.key !== 'Enter' || event.nativeEvent.isComposing) return; event.preventDefault(); event.stopPropagation(); onSelect(id); }}>
           {clip.kind === 'video' ? <Clapperboard size={12} aria-hidden="true"/> : <Music size={12} aria-hidden="true"/>}
-          <span className="vi-clip-name">{dragging ? range : clip.name}</span>
+          <span className="vi-clip-name">{dragging ? range : caption}</span>
           <i data-edge="start" aria-hidden="true"/><i data-edge="end" aria-hidden="true"/>
         </div>;
       })}

@@ -1,3 +1,4 @@
+import { workerUrl } from './worker-url.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -9,10 +10,10 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { ffmpegPath, run } from '../apps/worker/engine.mjs';
+import { planBrief, REVISION_LIMIT } from '../packages/core/plan-brief.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const PORT = '4343', base = `http://127.0.0.1:${PORT}`, META = 'io.modelcontextprotocol/';
-const pause = ms => new Promise(done => setTimeout(done, ms));
+const META = 'io.modelcontextprotocol/';
 const collect = child => { const out = { stdout: '', stderr: '' }; child.stdout.on('data', chunk => { out.stdout += chunk; }); child.stderr.on('data', chunk => { out.stderr += chunk; }); return out; };
 
 await test('an AI reads the project and hands in drafts through the command, the tool connection and the app', { timeout: 120_000 }, async t => {
@@ -20,19 +21,17 @@ await test('an AI reads the project and hands in drafts through the command, the
   await run(ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180:r=30:d=4', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=30:d=9', '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0', '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', join(storage, 'sample.mp4')]);
   // Stands in for the model service, so nothing leaves this computer.
   const stub = `globalThis.fetch = async (url, options) => { const sent = JSON.parse(options.body).messages[0].content; return new Response(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: url + '|' + sent.length + '|' + /짧게 해 줘/.test(sent) }] })); };`;
+  let base;
   const start = async (env, preload = []) => {
-    const child = spawn(process.execPath, [...preload, 'apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT, VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), VI_INTERPRETER_PROVIDER: '', ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'] }), log = collect(child);
-    const stop = () => new Promise(done => { if (child.exitCode !== null) return done(); child.once('exit', done); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 3000).unref(); });
+    const child = spawn(process.execPath, [...preload, 'apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), VI_INTERPRETER_PROVIDER: '', ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const stop = () => new Promise(done => { if (child.exitCode !== null || child.signalCode !== null) return done(); child.once('exit', done); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 3000).unref(); });
     t.after(stop);
-    for (let attempt = 0; ; attempt++) {
-      if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log.stdout}${log.stderr}`);
-      try { if ((await fetch(`${base}/api/health`)).ok) return stop; } catch { /* starting */ }
-      await pause(100);
-    }
+    base = await workerUrl(child);
+    return stop;
   };
   t.after(() => rm(storage, { recursive: true, force: true }));
   const call = async (path, method = 'GET', value, headers = {}) => { const response = await fetch(`${base}${path}`, { method, headers: { ...(value === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, ...(value === undefined ? {} : { body: JSON.stringify(value) }) }); return { status: response.status, value: await response.json() }; };
-  const plan = (args, input) => new Promise(done => { const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/edit-plan.mjs', '--storage', storage, '--port', PORT, ...args], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] }), out = collect(child); child.once('close', code => done({ code, ...out })); child.stdin.on('error', () => {}); child.stdin.end(input ?? ''); });
+  const plan = (args, input) => new Promise(done => { const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/edit-plan.mjs', '--storage', storage, '--port', new URL(base).port, ...args], { cwd: root, stdio: ['pipe', 'pipe', 'pipe'] }), out = collect(child); child.once('close', code => done({ code, ...out })); child.stdin.on('error', () => {}); child.stdin.end(input ?? ''); });
   let stop = await start({});
   const { value: before } = await call('/api/state'), original = before.versions[0], comment = (await call('/api/comments', 'POST', { versionId: original.id, frameIn: 30, frameOut: 90, contextFrame: 30, kind: 'note', text: '여기는 빼도 돼요', drawings: [], attachmentIds: [] })).value;
   assert.ok(comment.id, JSON.stringify(comment));
@@ -106,10 +105,26 @@ await test('an AI reads the project and hands in drafts through the command, the
     assert.equal((await call('/api/edit-plans/ask', 'POST', input, page)).status, 409); assert.equal((await call('/api/state')).value.capabilities.planModel, undefined);
     await stop(); stop = await start({ ANTHROPIC_API_KEY: 'key', ANTHROPIC_MODEL: 'model' }, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`]);
     assert.equal((await call('/api/state')).value.capabilities.planModel, 'Claude');
-    const asked = await call('/api/edit-plans/ask', 'POST', input, page), [url, length, wished] = asked.value.answer.split('|');
+    page.origin = base;
+    const asked = await call('/api/edit-plans/ask', 'POST', input, page);
+    assert.equal(asked.status, 200);
+    const [url, length, wished] = asked.value.answer.split('|');
     assert.equal(url, 'https://api.anthropic.com/v1/messages'); assert.equal(Number(length), (await plan(['--guide', '--wish', '짧게 해 줘', '--version', '원본'])).stdout.length - 1); assert.equal(wished, 'true');
     const scan = await call('/api/scan'); assert.deepEqual([scan.value.levels, scan.value.cuts, scan.value.durationFrames], [null, [120], 390]);
     assert.equal((await call('/api/edit-plans/ask', 'POST', { ...input, extra: 1 }, page)).status, 400); assert.equal((await call('/api/edit-plans/ask', 'POST', { versionId: 'none' }, page)).status, 404);
+    const request = updates => call('/api/edit-plans/ask', 'POST', { ...input, scan: false, ...updates }, page);
+    const focused = { feedbackId: comment.id, revision: JSON.stringify({ base: original.id, edits: [{ do: 'cut', from: 1, to: 2 }] }) };
+    const snapshot = (await call('/api/state')).value;
+    const preview = planBrief(snapshot, original, { ...focused, wish: input.wish }).text;
+    const revision = await request({ ...focused, preview });
+    assert.equal(revision.status, 200);
+    assert.equal(Number(revision.value.answer.split('|')[1]), preview.length);
+    assert.equal((await request({ ...focused, preview: preview + 'stale' })).status, 409);
+    assert.equal((await request({ feedbackId: 'missing' })).status, 409);
+    assert.equal((await request({ feedbackId: [] })).status, 400);
+    assert.equal((await request({ revision: 'a'.repeat(REVISION_LIMIT + 1) })).status, 400);
+    assert.equal((await request({ revision: '{"base":"different","edits":[]}' })).status, 409);
+    assert.deepEqual(await drafts(), snapshot.drafts.map(draft => draft.label), 'asking never saves or accepts edits');
   });
 
   await stop();

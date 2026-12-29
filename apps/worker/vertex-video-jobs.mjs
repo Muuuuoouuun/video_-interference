@@ -57,8 +57,10 @@ export function createVertexVideoJobs({ storageRoot, project, enabled = false, g
     catch { verified.set(id, { fingerprint, valid: false }); return null; }
   }
   async function status(id) {
+    // Do not open a state file while the writer is replacing it. On Windows
+    // even a read handle can prevent the atomic rename from succeeding.
+    if (active.has(id)) return { ...active.get(id) };
     const { record } = await readRecord(id), op = await operation(id);
-    if (active.has(id)) return { id, status: active.get(id), createdAt: record.createdAt };
     if (op?.status === 'FAILED') return { id, status: 'failed', createdAt: record.createdAt, error: '영상 생성이 실패했습니다. 청구 내역을 확인해 주세요.' };
     if (await resultFile(id)) return { id, status: 'completed', createdAt: record.createdAt, videoUrl: `/api/vertex-video/jobs/${id}/video` };
     if (op && ['PENDING', 'RUNNING', 'POLL_TIMEOUT', 'SUCCEEDED'].includes(op.status)) return { id, status: 'pending', createdAt: record.createdAt, ...(record.checkFailed || op.status === 'SUCCEEDED' ? { error: '영상 결과를 확인하지 못했습니다. 상태를 다시 확인해 주세요.' } : {}) };
@@ -74,7 +76,7 @@ export function createVertexVideoJobs({ storageRoot, project, enabled = false, g
       try { await mkdir(directory, { mode: 0o700 }); }
       catch (error) { if (error?.code === 'EEXIST') throw fail('이미 사용한 요청 ID입니다.', 409); throw error; }
       await save(directory, { id, status: 'submitting', createdAt });
-      active.set(id, 'submitting');
+      active.set(id, { id, status: 'submitting', createdAt });
       void (async () => {
         try { await generate({ project, prompt: input.prompt, requestId: id, storageRoot, live: true, poll: false }); await save(directory, { id, status: 'pending', createdAt }); }
         catch { await save(directory, { id, status: 'interrupted', createdAt }).catch(() => {}); }
@@ -90,7 +92,7 @@ export function createVertexVideoJobs({ storageRoot, project, enabled = false, g
     try {
       const current = await status(id), { directory, record } = await readRecord(id), op = await operation(id);
       if (current.status !== 'pending' || !op) throw fail('대기 중인 영상 작업만 확인할 수 있습니다.', 409);
-      active.set(id, 'checking');
+      active.set(id, { id, status: 'checking', createdAt: record.createdAt });
       void (async () => {
         try { await check({ project, location: DEFAULT_VIDEO_LOCATION, model: VIDEO_MODEL, operationName: op.operationName, requestId: id, storageRoot }); await save(directory, { id, status: 'pending', createdAt: record.createdAt }); }
         catch { await save(directory, { id, status: 'pending', createdAt: record.createdAt, checkFailed: true }).catch(() => {}); }

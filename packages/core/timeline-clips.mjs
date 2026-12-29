@@ -17,7 +17,7 @@ export const CLIP_FULL_REGION = Object.freeze({ x: 0, y: 0, w: 1, h: 1 });
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const invalid = message => Object.assign(new Error(message), { status: 400 });
-const EDITABLE = ['versionId', 'startFrame', 'trimIn', 'durationFrames', 'volume', 'originalVolume', 'fadeIn', 'fadeOut', 'region', 'insert', 'into'];
+const EDITABLE = ['versionId', 'startFrame', 'trimIn', 'durationFrames', 'volume', 'originalVolume', 'fadeIn', 'fadeOut', 'region', 'fit', 'insert', 'into'];
 /** Longest stretch of inserted video a clip can start in. */
 const INTO_MAX_FRAMES = CLIP_LIMIT * 600 * FPS;
 
@@ -25,7 +25,8 @@ const INTO_MAX_FRAMES = CLIP_LIMIT * 600 * FPS;
 export function validateClip(value, media, version) {
   if (!media) throw invalid('얹을 음악이나 영상 파일을 찾지 못했습니다.');
   if (!version) throw invalid('클립을 얹을 버전을 찾지 못했습니다.');
-  const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, insert = false } = value, into = value.into ?? null;
+  const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, fit, insert = false } = value, into = value.into ?? null;
+  if (fit !== undefined && (media.kind !== 'video' || !['contain', 'cover'].includes(fit))) throw invalid('영상 맞춤 방식이 올바르지 않습니다.');
   if (typeof insert !== 'boolean' || insert && media.kind !== 'video') throw invalid('끼워 넣기는 영상 클립에서만 할 수 있습니다.');
   if (into !== null && (insert || !Number.isInteger(into) || into < 0 || into > INTO_MAX_FRAMES)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
   // The end of the version is a place only for inserts and for clips that start over one inserted there.
@@ -39,10 +40,27 @@ export function validateClip(value, media, version) {
     return clean;
   }
   if (!region || typeof region !== 'object' || Object.keys(region).some(key => !['x', 'y', 'w', 'h'].includes(key)) || ![region.x, region.y, region.w, region.h].every(Number.isFinite) || region.x < 0 || region.y < 0 || region.w < 0.05 || region.h < 0.05 || region.x + region.w > 1 + 1e-9 || region.y + region.h > 1 + 1e-9) throw invalid('클립 화면 위치는 영상 안에서 5% 이상이어야 합니다.');
-  return { ...clean, region: { x: region.x, y: region.y, w: Math.min(region.w, 1 - region.x), h: Math.min(region.h, 1 - region.y) } };
+  return { ...clean, ...(fit === 'cover' ? { fit } : {}), region: { x: region.x, y: region.y, w: Math.min(region.w, 1 - region.x), h: Math.min(region.h, 1 - region.y) } };
 }
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+/** Translate the user's intent into the same placement used for preview, history and export. */
+export function clipAddition(media, sequence, position, mode = 'mix', limit) {
+  const at = clamp(position, 0, sequence.frames - 1);
+  if (media.kind === 'video' && mode === 'insert') {
+    const { startFrame, beside } = insertPlace(sequence, position);
+    return { patch: { startFrame, insert: true }, beside };
+  }
+  const patch = anchorInSequence(sequence, at);
+  if (media.kind === 'video') {
+    if (mode === 'cover' || mode === 'replace') patch.fit = 'cover';
+    if (mode === 'cover') patch.volume = 0;
+    if (mode === 'replace' && media.hasAudio) patch.originalVolume = 0;
+    if (limit !== undefined) patch.durationFrames = Math.min(limit, media.durationFrames);
+  }
+  return { patch, beside: null };
+}
 
 /** A new clip plays the whole file from the playhead at full level unless the caller says otherwise. */
 export function createClipPlacement(input, media, version) {
@@ -86,7 +104,7 @@ export function resolveClips(clips, media, versions, version) {
   const inserts = placed.filter(item => item.clip.insert).map(item => ({ ...item, scene: scene(item) }))
     .sort((a, b) => a.at - b.at || (a.scene === b.scene ? 0 : a.scene - b.scene) || a.index - b.index);
   const sequence = buildSequence(version.durationFrames, inserts.map(({ clip, at }) => ({ id: clip.id, at, length: clip.durationFrames })));
-  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region } : {}), ...extra });
+  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region, ...(clip.fit ? { fit: clip.fit } : {}) } : {}), ...extra });
   return [
     // An insert is the picture at that time, so it fills the frame and lies under every other clip.
     ...inserts.map((item, index) => resolved(item, sequence.gaps[index].start, { insertAt: item.at, originalVolume: 1, region: { ...CLIP_FULL_REGION } })),
@@ -125,7 +143,7 @@ export function insertChange(clip, sequence) {
 
 /** Identifies one audible and visible result, so an exported file can be recognized as out of date. */
 export function clipSignature(versionId, resolved) {
-  return JSON.stringify([versionId, ...resolved.map(clip => [clip.mediaId, clip.frameIn, clip.frameOut, clip.trimIn, clip.volume, clip.originalVolume, clip.fadeIn, clip.fadeOut, clip.region ? [clip.region.x, clip.region.y, clip.region.w, clip.region.h] : 0, ...(isInsert(clip) ? ['insert'] : [])])]);
+  return JSON.stringify([versionId, ...resolved.map(clip => [clip.mediaId, clip.frameIn, clip.frameOut, clip.trimIn, clip.volume, clip.originalVolume, clip.fadeIn, clip.fadeOut, clip.region ? [clip.region.x, clip.region.y, clip.region.w, clip.region.h] : 0, ...(clip.fit === 'cover' ? ['cover'] : []), ...(isInsert(clip) ? ['insert'] : [])])]);
 }
 
 /** Splits at a joined frame of the version the clip was resolved on. Fades stay at the outer ends. */

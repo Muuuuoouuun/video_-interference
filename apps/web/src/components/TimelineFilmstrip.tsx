@@ -3,7 +3,7 @@ import { LoaderCircle, RotateCcw } from 'lucide-react';
 import type { Asset, Version } from '../../../../packages/core/types';
 import { sequencePieces } from '../../../../packages/core/clip-sequence.mjs';
 import { fileTimeline } from '../../../../packages/core/live-version.mjs';
-import { stripTiles } from '../../../../packages/core/scene-strip.mjs';
+import { stripTiles, stripViewport } from '../../../../packages/core/scene-strip.mjs';
 import { axisPercent, type TimelineAxis } from '../timelineAxis';
 import './TimelineFilmstrip.css';
 
@@ -41,7 +41,7 @@ function loadSprite(url: string, signal: AbortSignal): Promise<void> {
   });
 }
 
-export const TimelineFilmstrip = memo(function TimelineFilmstrip({ version, asset, axis, enabled = true }: { version: Version; asset: Pick<Asset, 'id' | 'mediaUrl' | 'durationFrames'>; axis: TimelineAxis; enabled?: boolean }) {
+export const TimelineFilmstrip = memo(function TimelineFilmstrip({ version, asset, axis, enabled = true }: { version: Version; asset: Pick<Asset, 'id' | 'mediaUrl' | 'durationFrames' | 'width' | 'height'>; axis: TimelineAxis; enabled?: boolean }) {
   // The original and its drafts play one file, so they share one strip and an edit shows at once.
   const shared = version.mediaUrl === asset.mediaUrl;
   const id = shared ? asset.id : version.id, fileFrames = shared ? asset.durationFrames : version.durationFrames;
@@ -68,10 +68,14 @@ export const TimelineFilmstrip = memo(function TimelineFilmstrip({ version, asse
     return () => controller.abort();
   }, [key, enabled, strip, attempt]);
 
-  const tiles = useMemo(() => strip ? stripTiles({ timelineMap: fileTimeline(version), durationFrames: version.durationFrames, frames: strip.frames, pieces: sequencePieces(axis.sequence) }) : [], [strip, version.id, axis.sequence]);
+  const view = strip && stripViewport(asset, strip);
+  const tiles = useMemo(() => strip && view ? stripTiles({
+    timelineMap: fileTimeline(version), durationFrames: version.durationFrames, frames: strip.frames,
+    pieces: sequencePieces(axis.sequence), slots: view.slots,
+  }) : [], [strip, view?.slots, version.id, axis.sequence]);
   return <div className="vi-filmstrip" hidden={!enabled} aria-label={`v${version.number} 실제 장면 미리보기`} aria-busy={enabled && !strip && !error}>
-    {strip ? <div className="vi-filmstrip-tiles" aria-hidden="true">{tiles.map(tile => <svg key={`${tile.start}:${tile.frameIn}`} data-joint={tile.joint} style={{ left: axisPercent(axis, tile.start), width: axisPercent(axis, tile.frameOut - tile.frameIn) }}
-      viewBox={`${tile.cell * strip.cellWidth} 0 ${strip.cellWidth} ${strip.cellHeight}`} preserveAspectRatio="xMidYMid slice" focusable="false">
+    {strip && view ? <div className="vi-filmstrip-tiles" aria-hidden="true">{tiles.map(tile => <svg key={`${tile.start}:${tile.frameIn}`} data-joint={tile.joint} style={{ left: axisPercent(axis, tile.start), width: axisPercent(axis, tile.frameOut - tile.frameIn) }}
+      viewBox={`${tile.cell * strip.cellWidth + view.x} ${view.y} ${view.width} ${view.height}`} preserveAspectRatio="xMidYMid slice" focusable="false">
       <image href={strip.imageUrl} width={strip.cellWidth * strip.frames.length} height={strip.cellHeight} />
     </svg>)}</div> : <div className={`vi-filmstrip-status${error ? ' vi-filmstrip-failed' : ''}`} role="status">
       {error ? <><span title={error}>장면 미리보기 준비 필요</span><button type="button" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setAttempt(value => value + 1); }} title={`${error} 재생과 구간 선택은 계속할 수 있습니다.`}><RotateCcw size={12} />다시 준비</button></>

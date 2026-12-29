@@ -6,12 +6,14 @@ import { extractVersionFrames } from './version-picture.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
 import { interpretVertex } from './vertex-interpreter.mjs';
+import { claudeReady, requestClaude } from './claude.mjs';
 
 export const interpreterMode = () => {
+  if (process.env.VI_LOCAL_ONLY === '1') return 'local-rules';
   const selected = process.env.VI_INTERPRETER_PROVIDER;
   if (selected === 'vertex' || selected === 'local-rules') return selected;
-  if (selected) throw new Error('VI_INTERPRETER_PROVIDER 설정은 vertex 또는 local-rules여야 합니다.');
-  return process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_MODEL ? 'anthropic' : 'local-rules';
+  if (selected && selected !== 'anthropic') throw new Error('VI_INTERPRETER_PROVIDER 설정은 anthropic, vertex 또는 local-rules여야 합니다.');
+  return claudeReady() ? 'anthropic' : 'local-rules';
 };
 const id = () => `op_${randomUUID().slice(0, 12)}`;
 
@@ -177,12 +179,11 @@ export async function interpret(comment, { attachments, files, versionPath, pict
     const value = await interpretVertex({ system, parts, signal });
     return validateAiResponse(value, comment, attachments, 'vertex');
   }
-  const response = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45_000)]) : AbortSignal.timeout(45_000), headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL, max_tokens: 1800, system, messages: [{ role: 'user', content }] })
-  });
-  if (!response.ok) throw new Error(`AI 해석 요청 실패 (${response.status}). ANTHROPIC_MODEL 설정과 API 사용 가능 여부를 확인해 주세요.`);
-  const payload = await response.json();
-  const text = payload.content.filter(item => item.type === 'text').map(item => item.text).join('').replace(/^```(?:json)?\s*|\s*```$/g, '');
-  return validateAiResponse(JSON.parse(text), comment, attachments);
+  const failure = 'Claude가 편집 요청을 해석하지 못했습니다. 지시를 짧게 나눠 다시 요청해 주세요.';
+  const text = await requestClaude({ system, content, maxTokens: 1800, timeout: 45_000, signal, failure });
+  let value;
+  try { value = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')); }
+  catch { throw new Error(failure); }
+  if (!Array.isArray(value?.ops) || (!value.ops.length && !value.clarification)) throw new Error(failure);
+  return validateAiResponse(value, comment, attachments);
 }

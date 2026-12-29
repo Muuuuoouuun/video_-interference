@@ -10,7 +10,8 @@ import { join, delimiter } from 'node:path';
 export function resolveMediaBinary(name, explicit, { searchPath = process.env.PATH ?? '', candidates = [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`] } = {}) {
   if (explicit) return explicit;
   const executable = path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
-  return [...searchPath.split(delimiter).filter(Boolean).map(folder => join(folder, name)), ...candidates].find(executable) ?? name;
+  const filename = process.platform === 'win32' && !name.endsWith('.exe') ? name + '.exe' : name;
+  return [...searchPath.split(delimiter).filter(Boolean).map(folder => join(folder, filename)), ...candidates].find(executable) ?? name;
 }
 export const ffmpegPath = resolveMediaBinary('ffmpeg', process.env.FFMPEG_PATH);
 export const ffprobePath = resolveMediaBinary('ffprobe', process.env.FFPROBE_PATH);
@@ -31,7 +32,10 @@ export async function shutdownMediaProcesses() {
 export function run(binary, args, { onProgress, onOutput, durationSeconds, timeout = 900_000, quiet = false, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted || mediaShuttingDown) return reject(canceledError());
-    const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Run configured Node wrappers without a Unix shebang or an intervening shell.
+    const script = /\.[cm]js$/i.test(binary);
+    const proc = spawn(script ? process.execPath : binary, script ? [binary, ...args] : args,
+      { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
     if (quiet) try { setPriority(proc.pid, system.priority.PRIORITY_BELOW_NORMAL); } catch { /* It may be gone already, or the system does not allow it. */ }
     let stdout = '', stderr = '', progressBuffer = '';
     let timedOut = false, forceKill, stopRequested = false, resolveClosed;
@@ -66,4 +70,15 @@ export function run(binary, args, { onProgress, onOutput, durationSeconds, timeo
 
 export async function probe(path, { signal } = {}) {
   return JSON.parse(await run(ffprobePath, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], { timeout: 30_000, signal }));
+}
+
+/** FFmpeg reports running totals. A successful exit alone doesn't rule out early EOF. */
+export function verifyWrittenFrames(report, expected) {
+  const written = Number([...report.matchAll(/^frame=\s*(\d+)\s*$/gm)].at(-1)?.[1]);
+  if (written !== expected) throw new Error(`영상 조각의 길이가 맞지 않습니다: 예상 ${expected}, 실제 ${written}`);
+}
+
+export async function checkLength({ outputPath, durationFrames, signal }) {
+  const video = (await probe(outputPath, { signal })).streams.find(stream => stream.codec_type === 'video');
+  if (Number(video?.nb_frames) !== durationFrames) throw new Error(`출력 프레임 검증 실패: 예상 ${durationFrames}, 실제 ${video?.nb_frames}`);
 }

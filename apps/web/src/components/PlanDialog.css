@@ -1,9 +1,22 @@
 /* Asking an AI for a draft: what to send, and what came back. */
 .plan-dialog { width: min(680px, 92vw); overflow: auto; }
 .plan-dialog h2 > svg { color: var(--accent); }
+.plan-dialog .workspace-dialog-intro { margin: 0; }
+.plan-dialog .plan-step h3 { margin-top: 0; }
+.plan-dialog > footer { position: sticky; bottom: 0; background: var(--surface); }
 .plan-step { padding: 0 24px 18px; }
 .plan-step h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--text); font-size: 13px; font-weight: 600; }
 .plan-step h3 > span { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; }
+.plan-step h3 > button:first-of-type { margin-left: auto; }
+.plan-prompts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.plan-prompts .quiet { padding: 5px 9px; border: 1px solid var(--border); background: var(--surface-soft); color: var(--text-secondary); }
+.plan-prompts .quiet:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+.plan-edits { max-height: 168px; overflow: auto; margin: 0; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px; }
+.plan-edits > li { display: grid; grid-template-columns: max-content 58px minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 9px 12px; font-size: 12px; line-height: 1.6; }
+.plan-edits > li + li { border-top: 1px solid var(--border); }
+.plan-edits time { color: var(--text-secondary); font-family: var(--time-font); font-variant-numeric: tabular-nums; }
+.plan-edits strong { font-weight: 600; }
+.plan-edits span { overflow-wrap: anywhere; color: var(--text-secondary); }
 .plan-dialog textarea { display: block; width: 100%; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; line-height: 1.6; resize: vertical; }
 .plan-dialog textarea:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent-soft); outline-offset: 0; }
 .plan-dialog textarea[readonly] { margin-top: 8px; background: var(--surface-soft); color: var(--text-secondary); font-size: 12px; }
@@ -11,7 +24,7 @@
 .plan-dialog .plan-answer[aria-invalid="true"] { border-color: var(--danger); }
 .plan-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; }
 .plan-actions > button { flex-shrink: 0; min-width: 108px; }
-.plan-scope { flex: 1 1 240px; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.plan-scope { flex: 1 1 240px; color: var(--muted); font-size: 12px; line-height: 1.6; word-break: keep-all; }
 .plan-voice { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text-secondary); font-size: 12px; }
 .plan-hint { margin: 10px 0 0; color: var(--accent); font-size: 12px; line-height: 1.6; }
 .plan-preview { margin-top: 10px; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }

@@ -1,30 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { availableParallelism } from 'node:os';
+import { mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { clipGraph, clipPlace, openSequence, shownDuring } from './clip-graph.mjs';
-import { ffmpegPath, ffprobePath, run } from './media-process.mjs';
+import { checkCancellation, checkLength, ffmpegPath, ffprobePath, run, verifyWrittenFrames } from './media-process.mjs';
+import { audioEncoder, audioOutput, encodingBudget, toolVersion, videoEncoder, withFallback, writeIndexedMp4, X264 } from './encoding.mjs';
+import { cachedRead, identity, publish, rememberMovie, reuseMovie } from './media-cache.mjs';
+import { originalGainRanges } from '../../packages/core/timeline-clips.mjs';
 import { movieParts, withinPart } from './movie-parts.mjs';
+import { canCopyPart, copyReviewPart, reviewForParts, splitForReview } from './review-stream.mjs';
 import { mapLimit } from './parallel.mjs';
 
-const FPS = 30, RENDERER = 'movie-parts-v1';
-export const MOVIE_ENCODER = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p'];
-export const MOVIE_SOUND = ['-c:a', 'aac', '-b:a', '192k'];
+const FPS = 30, RENDERER = 'movie-parts-v2', MIXER = 'audio-v3';
+const PORTABLE = { video: X264, audio: 'aac' };
 /** Parts of earlier exports are kept up to this size, the latest first. */
 const KEPT_BYTES = 2_000_000_000;
 /** Reading starts this many seconds early. The picture shown at a frame may have begun a little before it. */
 const LEAD = 0.2;
 /** Up to here, reading a file from its start is as quick as looking for the place. */
 const NEAR_START = 60;
-/** One encoder needs about 400 MB for pictures of this size. Larger ones take more, so fewer run side by side. */
-const FULL_HD = 1920 * 1080;
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const identity = async path => { const { size, mtimeMs } = await stat(path); return [path, size, mtimeMs]; };
-
-/** An FFmpeg of another version may write a stream that does not join with older parts. */
-let tool;
-const toolVersion = () => tool ??= run(ffmpegPath, ['-version'], { timeout: 30_000 }).then(text => text.split('\n')[0], error => { tool = undefined; throw error; });
 
 /**
  * The time units of a file's picture track and where its first picture stands in them. With it a picture has the same
@@ -41,9 +36,9 @@ export async function pictureClock(path, { signal } = {}) {
 }
 
 /** Reads canonical pictures `from`–`to`. They come out numbered as if the file was read from its very start. */
-function openPictures(path, { unit }, zero, from, to, input) {
+function openPictures(path, { unit }, zero, from, to, input, threads) {
   const seek = from > NEAR_START ? ['-seek_timestamp', '1', '-noaccurate_seek', '-ss', (zero * unit + from / FPS - LEAD).toFixed(6)] : [];
-  return { args: [...seek, '-i', path], filter: `[${input}:v:0]setpts=PTS-(${zero}),fps=${FPS},trim=start_pts=${from}:end_pts=${to}` };
+  return { args: [...seek, '-threads', String(threads), '-i', path], filter: `[${input}:v:0]setpts=PTS-(${zero}),fps=${FPS},trim=start_pts=${from}:end_pts=${to}` };
 }
 
 /** One scene of a part. Every picture of a sped scene gets the step it is shown at; the newest one of a step stays. */
@@ -53,19 +48,19 @@ function sceneTiming(scene, isLast) {
 }
 
 /** Everything that decides how a part looks, and nothing about where it stands in the video. */
-function partRecipe(part, { asset, source, graphics, clips }) {
+function partRecipe(part, { asset, source, graphics, clips, encoder }) {
   return {
-    renderer: RENDERER, encoder: MOVIE_ENCODER, size: [asset.width, asset.height], frames: part.frames,
-    source: source.identity, scenes: part.scenes,
+    renderer: RENDERER, encoder, size: [asset.width, asset.height], frames: part.frames,
+    source: source.identity, scenes: part.scenes, review: part.reviewStamp,
     graphics: part.graphics.map(({ graphic, ranges }) => [graphics[graphic].key, graphics[graphic].x, graphics[graphic].y, ranges]),
-    clips: part.clips.map(({ clip, from, range }) => [clips[clip].identity, clips[clip].region, from, range]),
+    clips: part.clips.map(({ clip, from, range }) => [clips[clip].identity, clips[clip].region, from, range, ...(clips[clip].fit ? [clips[clip].fit] : [])]),
   };
 }
 
-async function encodePart(part, { asset, source, graphics, clips, path, threads, signal, onProgress }) {
+async function encodePart(part, { asset, source, graphics, clips, encoder, budget }, signal, onProgress) {
   const { frames, scenes, gap } = part, size = `scale=${asset.width}:${asset.height},setsar=1`, filters = [];
   const from = gap ? 0 : Math.min(...scenes.map(scene => scene.from)), to = gap ? 1 : Math.max(...scenes.map(scene => scene.to));
-  const opened = openPictures(source.path, source.clock, source.clock.first, from, to, 0), args = [...opened.args];
+  const opened = openPictures(source.path, source.clock, source.clock.first, from, to, 0, budget.decode), args = [...opened.args];
   // Black is painted over a picture of the original, so an inserted stretch has its colour properties too.
   if (gap) filters.push(`${opened.filter},${size},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${frames / FPS + 1},trim=end_frame=${frames},drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[base]`);
   else {
@@ -81,37 +76,45 @@ async function encodePart(part, { asset, source, graphics, clips, path, threads,
     picture = next; input++;
   }
   for (const { clip, from: first, range } of part.clips) {
-    const { path: video, clock, region } = clips[clip], length = range.frameOut - range.frameIn, next = `v${input}`;
-    const { scale, position } = clipPlace(region, asset), laid = openPictures(video, clock, clock.begins, first, first + length, input);
+    const { path: video, clock, region, fit } = clips[clip], length = range.frameOut - range.frameIn, next = `v${input}`;
+    const { scale, position } = clipPlace(region, asset, fit), laid = openPictures(video, clock, clock.begins, first, first + length, input, budget.decode);
     args.push(...laid.args);
     filters.push(`${laid.filter},setpts=PTS-${first},${scale},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${length},setpts=PTS+${range.frameIn}[c${input}]`);
     filters.push(`[${picture}][c${input}]overlay=${position}:enable='${shownDuring(range)}':eof_action=pass[${next}]`);
     picture = next; input++;
   }
-  const partial = `${path}.${randomUUID()}.tmp`;
-  try {
-    const report = await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-copyts', ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames), ...MOVIE_ENCODER, '-threads', String(threads), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial], { durationSeconds: frames / FPS, onProgress, quiet: true, signal });
-    const written = Number(report.match(/frame=\s*(\d+)(?![\s\S]*frame=)/)?.[1]);
-    if (written !== frames) throw new Error(`영상 조각의 길이가 맞지 않습니다: 예상 ${frames}, 실제 ${written}`);
-    await rename(partial, path);
-  } catch (error) { await rm(partial, { force: true }); throw error; }
+  await publish(part.path, signal, async partial => {
+    const report = await run(ffmpegPath, [
+      '-y', '-hide_banner', '-loglevel', 'error', '-copyts', '-filter_complex_threads', String(budget.filters),
+      ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames),
+      ...encoder, '-threads', String(budget.encode), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial,
+    ], { durationSeconds: frames / FPS, onProgress, quiet: true, signal });
+    verifyWrittenFrames(report, frames);
+  });
 }
 
-/** The whole sound in one go. It takes seconds, and scenes of any length join without a click. */
-async function encodeSound({ sound, timelineMap, sequence, clips, frames, path, signal }) {
-  const opened = openSequence(sequence, { video: null, audio: 'outa' }), graph = clipGraph(clips, { durationFrames: frames, firstInput: 1, video: null, audio: opened.audio });
-  const partial = `${path}.${randomUUID()}.tmp`, filters = [...sound.filters(timelineMap), ...opened.filters, ...graph.filters];
-  try {
-    await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...sound.input, ...graph.args, '-filter_complex', filters.join(';'), '-map', `[${graph.audio}]`, '-vn', '-t', String(frames / FPS), ...MOVIE_SOUND, '-f', 'mp4', partial], { quiet: true, signal });
-    await rename(partial, path);
-  } catch (error) { await rm(partial, { force: true }); throw error; }
+/** Keeping the whole soundtrack on one sample clock avoids clicks between scenes. */
+async function encodeSound({ sound, timelineMap, sequence, clips }, path, codec, signal) {
+  const opened = openSequence(sequence, { video: null, audio: 'outa' });
+  const graph = clipGraph(clips, { durationFrames: sequence.frames, firstInput: 1, video: null, audio: opened.audio });
+  const output = audioOutput(graph.audio, sequence.frames, codec);
+  const filters = [...sound.filters(timelineMap), ...opened.filters, ...graph.filters, ...output.filters];
+  await publish(path, signal, partial => run(ffmpegPath, [
+    '-y', '-hide_banner', '-loglevel', 'error', ...sound.input, ...graph.args,
+    '-filter_complex', filters.join(';'), '-vn', ...output.args, '-f', 'mp4', partial,
+  ], { quiet: true, signal }));
 }
 
 const isKept = async path => { try { const now = new Date(); await utimes(path, now, now); return true; } catch { return false; } };
 
 /** Removes the parts that were not used for the longest time, and what an interrupted export left behind. */
 async function tidy(directory, used) {
-  const files = await Promise.all((await readdir(directory)).map(async name => { try { const { size, mtimeMs } = await stat(join(directory, name)); return { name, size, age: Date.now() - mtimeMs }; } catch { return null; } }));
+  const files = await mapLimit(await readdir(directory), 12, async name => {
+    try {
+      const { size, mtimeMs } = await stat(join(directory, name));
+      return { name, size, age: Date.now() - mtimeMs };
+    } catch { return null; }
+  });
   let room = KEPT_BYTES;
   for (const file of files.filter(Boolean).sort((left, right) => left.age - right.age)) {
     const isPart = /^[0-9a-f]{64}\.(mp4|m4a)$/.test(file.name);
@@ -120,60 +123,158 @@ async function tidy(directory, used) {
   }
 }
 
-/**
- * Writes the finished MP4 from parts, several at a time. A part that was encoded before is used again as it is, so an
- * export after a small change only encodes what changed. Answers null when the original has to be read from its start.
- * `mostAtOnce` sets how many parts are encoded side by side; by default the number of cores decides.
- */
-export async function writeMovie({ asset, sourcePath, timelineMap, sequence, graphics, clips, sound, directory, outputPath, mostAtOnce, onProgress, signal }) {
-  const shown = clips.filter(clip => clip.kind === 'video');
-  const [clock, version, ...laid] = await Promise.all([pictureClock(sourcePath, { signal }), toolVersion(), ...shown.map(clip => pictureClock(clip.path, { signal }))]);
-  if (!clock || laid.some(item => !item)) return null;
-  await mkdir(directory, { recursive: true });
-  const context = {
-    asset, graphics, source: { path: sourcePath, clock, identity: await identity(sourcePath) },
-    clips: await Promise.all(shown.map(async (clip, index) => ({ ...clip, clock: laid[index], identity: await identity(clip.path) }))),
+/** The thumbnail and the first export both need the original's first few
+ * frames. Read the clock alongside the thumbnail and recheck identity on use. */
+export async function pictureInput(path, signal) {
+  const stamp = await identity(path);
+  const clock = await cachedRead(`clock:${stamp}`, () => pictureClock(path, { signal }));
+  return { path, identity: stamp, clock };
+}
+
+/** Read each distinct input once. Audio-only clips never need a picture probe. */
+async function movieInputs({ sourcePath, clips, signal }) {
+  const shown = clips.filter(item => item.kind === 'video');
+  const videos = new Set([sourcePath, ...shown.map(item => item.path)]);
+  const paths = [...new Set([...videos, ...clips.map(item => item.path)])];
+  const files = await mapLimit(paths, 3, async (path, _, taskSignal) => {
+    const input = videos.has(path) ? await pictureInput(path, taskSignal) : { path, identity: await identity(path) };
+    return [path, input];
+  }, signal);
+  const inputs = new Map(files);
+  if ([...videos].some(path => !inputs.get(path).clock)) return null;
+  return {
+    source: inputs.get(sourcePath),
+    clips: shown.map(clip => ({ ...clip, ...inputs.get(clip.path) })),
+    soundSources: clips.filter(clip => clip.hasAudio && clip.volume > 0).map(clip => [
+      inputs.get(clip.path).identity, clip.trimIn, clip.frameIn, clip.frameOut, clip.volume, clip.fadeIn, clip.fadeOut, clip.channels,
+    ]),
   };
-  const parts = movieParts(timelineMap, sequence).map(part => {
-    const { start, frames, frameIn } = part, placed = {
-      ...part,
-      graphics: part.gap ? [] : graphics.flatMap(({ ranges }, graphic) => { const inside = ranges.map(range => withinPart(range, frameIn, frames)).filter(Boolean); return inside.length ? [{ graphic, ranges: inside }] : []; }),
-      clips: context.clips.flatMap((clip, index) => { const range = withinPart(clip, start, frames); return range ? [{ clip: index, from: clip.trimIn + Math.max(0, start - clip.frameIn), range }] : []; }),
-    };
-    const name = `${digest([version, partRecipe(placed, context)])}.mp4`;
-    return { ...placed, name, path: join(directory, name) };
+}
+
+// A volume edit splits the timeline without changing the picture. Coalesce
+// adjacent, unretimed pictures before hashing and encoding the part.
+function pictureScenes(scenes) {
+  if (scenes.length < 2) return scenes;
+  const joined = [];
+  for (const scene of scenes) {
+    const last = joined.at(-1);
+    if (scene.speed === 1 && last?.speed === 1 && last.to === scene.from) {
+      last.to = scene.to;
+      last.frames += scene.frames;
+    } else joined.push({ ...scene });
+  }
+  return joined;
+}
+
+function placePart(part, context) {
+  const { start, frames, frameIn } = part;
+  const graphics = part.gap ? [] : context.graphics.flatMap(({ ranges }, graphic) => {
+    const inside = ranges.map(range => withinPart(range, frameIn, frames)).filter(Boolean);
+    return inside.length ? [{ graphic, ranges: inside }] : [];
   });
-  const frames = sequence.frames, soundName = `${digest([version, RENDERER, MOVIE_SOUND, frames, sound.key, timelineMap, sequence.gaps, await Promise.all(clips.map(async ({ path, trimIn, frameIn, frameOut, volume, originalVolume, fadeIn, fadeOut, hasAudio, channels }) => [await identity(path), trimIn, frameIn, frameOut, volume, originalVolume, fadeIn, fadeOut, hasAudio, channels]))])}.m4a`;
+  const clips = context.clips.flatMap((clip, index) => {
+    const range = withinPart(clip, start, frames);
+    return range ? [{ clip: index, from: clip.trimIn + Math.max(0, start - clip.frameIn), range }] : [];
+  });
+  const placed = { ...part, scenes: pictureScenes(part.scenes), graphics, clips };
+  if (canCopyPart(placed, context.review)) placed.reviewStamp = context.review.stamp;
+  const name = `${digest([context.version, partRecipe(placed, context)])}.mp4`;
+  return { ...placed, name, path: join(context.directory, name) };
+}
 
-  // Two scenes can look the same, and then one file serves both.
-  const missing = [];
-  for (const part of new Map(parts.map(item => [item.name, item])).values()) if (!await isKept(part.path)) missing.push(part);
-  const work = missing.reduce((sum, part) => sum + part.frames, 0), done = new Map();
-  const report = (part, share) => { done.set(part, part.frames * share); onProgress?.(0.97 * [...done.values()].reduce((sum, value) => sum + value, 0) / work); };
-  // Every part may use all cores: the last one is alone, and a first export then takes about as long as one run would.
-  const cores = availableParallelism(), atOnce = Math.max(1, Math.min(missing.length, mostAtOnce ?? Math.min(Math.round(cores / 2), Math.round(6 / Math.max(1, asset.width * asset.height / FULL_HD)))));
-  const controller = new AbortController(), stop = () => controller.abort(signal.reason);
-  if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
-  try {
-    const soundPath = join(directory, soundName);
-    const tasks = [
-      mapLimit(missing, atOnce, async (part, _, partSignal) => { await encodePart(part, { ...context, path: part.path, threads: cores, signal: partSignal, onProgress: share => report(part, share) }); report(part, 1); }, controller.signal),
-      isKept(soundPath).then(kept => kept || encodeSound({ sound, timelineMap, sequence, clips, frames, path: soundPath, signal: controller.signal })),
-    ];
-    // The first failure stops the other side; both have ended before anything is cleaned up.
-    for (const task of tasks) task.catch(error => controller.abort(error));
-    const failure = (await Promise.allSettled(tasks)).find(result => result.status === 'rejected');
-    if (failure) throw failure.reason;
-  } finally { signal?.removeEventListener('abort', stop); }
+function soundtrackName(plan, context, codec) {
+  const { sequence, timelineMap, clips, audioOffsetSeconds, asset } = plan;
+  // Muted overlays only affect audio when they turn the original down. Moving
+  // or trimming a silent picture must not invalidate an identical soundtrack.
+  return digest([
+    context.version, MIXER, codec, sequence.frames, asset.hasAudio ? context.source.identity : null,
+    audioOffsetSeconds, timelineMap, sequence.gaps.map(({ start, length }) => [start, length]),
+    originalGainRanges(clips), context.soundSources,
+  ]) + '.m4a';
+}
 
+async function encodeMissing(plan, context, parts, soundPath, codec) {
+  const unique = [...new Map(parts.map(part => [part.name, part])).values()];
+  const kept = await mapLimit(unique, 12, part => isKept(part.path), plan.signal);
+  // Put the longest encodes first so short passthrough copies can finish
+  // while those encoders run. Output order still follows the original plan.
+  const cost = part => part.reviewStamp ? 0 : part.frames;
+  const missing = unique.filter((_, i) => !kept[i]).sort((a, b) => cost(b) - cost(a));
+  const totalFrames = missing.reduce((sum, part) => sum + part.frames, 0);
+  let completed = 0, copiedFrames = 0, copiedParts = 0;
+  const pictures = signal => mapLimit(missing, context.budget.parallel, async (part, _, partSignal) => {
+    let previous = 0;
+    function report(share) {
+      if (share <= previous) return;
+      completed += (share - previous) * part.frames;
+      previous = share;
+      plan.onProgress?.(0.97 * completed / totalFrames);
+    }
+    if (part.reviewStamp) {
+      await copyReviewPart(part, context.review, partSignal);
+      copiedFrames += part.frames;
+      copiedParts++;
+    } else await encodePart(part, context, partSignal, report);
+    report(1);
+  }, signal);
+  const audio = async signal => {
+    if (!await isKept(soundPath)) await encodeSound(plan, soundPath, codec, signal);
+  };
+  // The first failure cancels both queues and waits for their native processes.
+  await mapLimit([pictures, audio], 2, (task, _, signal) => task(signal), plan.signal);
+  return { encodedParts: missing.length - copiedParts, encodedFrames: totalFrames - copiedFrames, copiedParts, copiedFrames };
+}
+
+async function joinMovie(plan, parts, soundPath) {
+  const { directory, outputPath, signal } = plan;
   const list = join(directory, `${randomUUID()}.txt`);
   try {
-    // Names without a folder are looked up beside the list, whatever its folder is called.
-    await writeFile(list, ['ffconcat version 1.0', ...parts.flatMap(part => [`file ${part.name}`, `duration ${(part.frames / FPS).toFixed(6)}`]), ''].join('\n'));
-    // Lengths in the list are rounded to microseconds; every picture goes back onto its exact frame.
-    await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-i', list, '-i', join(directory, soundName), '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-bsf:v', `setts=${['pts', 'dts'].map(stamp => `${stamp}=round(${stamp.toUpperCase()}*TB*${FPS})/(TB*${FPS})`).join(':')}`, '-movflags', '+faststart', '-f', 'mp4', outputPath], { signal });
+    const lines = parts.flatMap(part => [`file ${part.name}`, `duration ${(part.frames / FPS).toFixed(6)}`]);
+    await writeFile(list, ['ffconcat version 1.0', ...lines, ''].join('\n'));
+    // One-frame parts have a different reorder delay. Keep presentation order
+    // but give all packets one continuous decode clock, including at joins.
+    const tick = `(TB*${FPS})`;
+    const timestamps = `setts=pts=round(PTS*${tick})/${tick}:dts=(N-2)/${tick}:duration=1/${tick}`;
+    await writeIndexedMp4(plan, index => run(ffmpegPath, [
+      '-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-i', list, '-i', soundPath,
+      '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-bsf:v', timestamps,
+      '-movie_timescale', '48000', ...index, '-f', 'mp4', outputPath,
+    ], { signal }));
   } finally { await rm(list, { force: true }); }
-  onProgress?.(0.99);
-  await tidy(directory, new Set([...parts.map(part => part.name), soundName])).catch(() => {});
-  return { parts: parts.length, encodedParts: missing.length, encodedFrames: work };
+}
+
+async function assemble(plan, inputs, version, { video, audio }) {
+  const { asset, directory, outputPath, signal, graphics, timelineMap, sequence } = plan;
+  const budget = encodingBudget(asset, video, plan.mostAtOnce);
+  const review = await reviewForParts(plan.file, inputs.source.identity, asset, version, video);
+  const context = { ...inputs, asset, graphics, version, directory, encoder: video, budget, review };
+  const parts = movieParts(timelineMap, sequence).flatMap(part => {
+    const placed = placePart(part, context), split = splitForReview(placed, review);
+    return split ? split.map(piece => placePart(piece, context)) : [placed];
+  });
+  const soundName = soundtrackName(plan, context, audio), soundPath = join(directory, soundName);
+  const names = [...parts.map(part => part.name), soundName], key = digest([directory, names]);
+  const reusedMovie = await reuseMovie(key, outputPath, signal);
+  let work = { encodedParts: 0, encodedFrames: 0, copiedParts: 0, copiedFrames: 0 };
+  if (!reusedMovie) {
+    work = await encodeMissing(plan, context, parts, soundPath, audio);
+    await joinMovie(plan, parts, soundPath);
+    await checkLength(plan);
+    checkCancellation(signal);
+    await rememberMovie(key, outputPath);
+  }
+  plan.onProgress?.(0.99);
+  await tidy(directory, new Set(names)).catch(() => {});
+  return { parts: parts.length, ...work, reusedMovie, videoEncoder: video[1], audioEncoder: audio };
+}
+
+/** A job always uses one video codec and profile across its parts. Unsupported
+ * hardware retries as a complete software plan, never a mixture of streams. */
+export async function writeMovie(plan) {
+  const [inputs, version] = await Promise.all([movieInputs(plan), toolVersion()]);
+  if (!inputs) return null;
+  await mkdir(plan.directory, { recursive: true });
+  const video = videoEncoder(plan.asset), audio = audioEncoder();
+  const profile = video === X264 && audio === 'aac' ? PORTABLE : { video, audio };
+  return withFallback(profile, PORTABLE, plan.signal, choice => assemble(plan, inputs, version, choice));
 }

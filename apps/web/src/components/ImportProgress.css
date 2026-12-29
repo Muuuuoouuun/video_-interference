@@ -1,4 +1,4 @@
-.import-progress { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--text); }
+.import-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; color: var(--text); }
 .import-progress > svg { flex-shrink: 0; color: var(--accent); }
 .import-progress-copy { flex: 1; min-width: 0; display: grid; gap: 5px; }
 .import-progress-copy strong { display: flex; align-items: baseline; gap: 8px; font-size: 13px; font-weight: 600; }
@@ -16,3 +16,15 @@
 .video-start .import-progress > svg { display: none; }
 .app-import-progress { position: fixed; z-index: 40; top: 76px; left: 50%; width: min(520px, calc(100vw - 32px)); padding: 12px 14px; transform: translateX(-50%); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-pop); }
 .video-start .video-start-progress { flex: 1; }
+.import-preview { flex: 0 0 100%; min-width: 0; }
+.import-preview video {
+  display: block;
+  width: 100%;
+  height: min(36dvh, 300px);
+  object-fit: contain;
+  border-radius: 6px;
+  background: #191e25;
+}
+.import-preview span { display: block; margin-top: 7px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+.video-start-dropzone:has(.import-preview:not([hidden])) .video-start-file-icon { display: none; }
+.app-import-progress { max-height: calc(100dvh - 88px); overflow: auto; }

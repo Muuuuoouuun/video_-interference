@@ -1,5 +1,17 @@
 import { shownSourceFrame } from './live-version.mjs';
 
+/** FFmpeg centers every thumbnail in a padded 16:9 cell. Crop inside
+ * the even-pixel picture and use more of the existing cells for shorts. */
+export function stripViewport(asset, strip) {
+  const { cellWidth, cellHeight } = strip;
+  const ratio = asset.width / asset.height;
+  const trim = (side, occupied) => occupied >= side ? 0 : Math.min(side / 2 - 1, Math.ceil((side - occupied) / 2) + 1);
+  const x = trim(cellWidth, cellHeight * ratio);
+  const y = trim(cellHeight, cellWidth / ratio);
+  const slots = Math.min(strip.frames.length, ratio < 1 ? 24 : ratio < 1.5 ? 16 : 12);
+  return { x, y, width: cellWidth - 2 * x, height: cellHeight - 2 * y, slots };
+}
+
 /**
  * Thumbnails along a timeline. The strip holds pictures of one file; each place of the timeline shows the picture
  * nearest to what plays there, so cutting or speeding up a scene needs no new pictures.

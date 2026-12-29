@@ -11,9 +11,11 @@
 .vi-view-tools button:hover:not(:disabled), .vi-view-tools button[aria-pressed="true"] { color: #fff; background: #40536a; }
 .vi-view-tools button:disabled { opacity: .35; cursor: default; }
 .vi-view-tools button:focus-visible { outline: 2px solid #a6c8ff; outline-offset: 1px; }
-.vi-workspace:fullscreen { width: 100vw; height: 100vh; padding: 12px; background: var(--background, #f1f3f6); }
-.vi-workspace:fullscreen .vi-vertical-workspace { flex: 1; min-height: 0; }
-.vi-workspace:fullscreen .vi-viewer { height: 100%; aspect-ratio: auto; }
+.vi-workspace[data-expanded] { width: 100vw; height: 100dvh; padding: 12px; background: var(--background, #f1f3f6); }
+.vi-workspace[data-expanded]:not(:fullscreen) { position: fixed; inset: 0; z-index: 150; }
+.app-shell:has(.vi-workspace[data-expanded]:not(:fullscreen)) :is(.app-header, .editor-layout > :not(.workspace-shell), .status-bar) { visibility: hidden; }
+.vi-workspace[data-expanded] .vi-vertical-workspace { flex: 1; min-height: 0; }
+.vi-workspace[data-expanded] .vi-viewer { height: 100%; aspect-ratio: auto; }
 .vi-seek-timecode { position: relative; }
 .vi-current-time { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 3px 4px; cursor: text; }
 .vi-current-time:hover:not(:disabled) { border-color: var(--border-strong, #778390); }

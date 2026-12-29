@@ -1,4 +1,5 @@
 .vi-directing-dock { display: grid; grid-template-columns: minmax(0, 1fr); position: relative; min-width: 0; }
+.vi-directing-dock[data-compact="false"] { container: editor-dock / inline-size; }
 .vi-directing-dock > [hidden] { display: none; }
 .vi-review-toolbar { display: flex; align-items: center; flex-wrap: nowrap; gap: 10px; min-width: 0; padding: 5px 0; overflow-x: auto; scrollbar-width: thin; container-type: inline-size; }
 .vi-directing-dock .vi-player-controls { flex: 0 0 auto; min-width: 0; padding: 0; border-bottom: 0; gap: 8px; flex-wrap: nowrap; }
@@ -90,6 +91,45 @@
 
 /* The display mode stays reachable while the tool strip scrolls horizontally. */
 .vi-review-toolbar .vi-directing-actions { position: sticky; right: 0; z-index: 2; background: var(--canvas); padding-left: 6px; }
+/* Keep the media tools in view alongside a narrow preview or a tall short. */
+@container editor-dock (max-width: 738px) {
+  .vi-directing-dock[data-compact="false"] .vi-review-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 6px;
+  }
+  .vi-directing-dock .vi-player-controls { display: contents; }
+  .vi-review-toolbar .vi-transport {
+    grid-area: 1 / 1;
+    width: auto;
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+  .vi-review-toolbar .vi-timecode { margin-left: 0; }
+  .vi-review-toolbar .vi-directing-actions { grid-area: 1 / 2; }
+  .vi-review-toolbar .vi-player-tools {
+    grid-area: 2 / 1 / 3 / -1;
+    width: auto;
+    margin-right: 50px;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .vi-review-toolbar .vi-drawing-tools { grid-area: 2 / 2; justify-self: end; }
+  .vi-review-toolbar .vi-drawing-tools:has(.oe-tool-group) {
+    grid-area: 3 / 1 / 4 / -1;
+    justify-self: stretch;
+    overflow-x: auto;
+  }
+}
+@container editor-dock (min-width: 446px) and (max-width: 738px) {
+  .vi-review-toolbar .vi-player-tools .vi-clip-add { width: auto; padding: 0 6px; }
+  .vi-review-toolbar .vi-player-tools .vi-clip-add > span { display: inline; }
+}
+@container editor-dock (max-width: 445px) {
+  .vi-review-toolbar .vi-focus-time > span,
+  .vi-review-toolbar .vi-pan-tool:disabled { display: none; }
+}
 .vi-rail-mode { height: 28px; max-width: 70px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-secondary); background: var(--surface); font-size: 11px; cursor: pointer; }
 .vi-workspace[data-timeline-simple="true"] .vi-filmstrip { display: none; }
 .vi-workspace[data-timeline-simple="true"] .vi-review-toolbar { padding-top: 2px; padding-bottom: 2px; }

@@ -1,3 +1,4 @@
+import { workerUrl } from './worker-url.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -8,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { ffmpegPath, ffprobePath, run } from '../apps/worker/engine.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const base = 'http://127.0.0.1:4327';
 const pause = ms => new Promise(done => setTimeout(done, ms));
 
 await test('clips are laid, saved as one list and combined only on request', { timeout: 120_000 }, async t => {
@@ -19,14 +19,9 @@ await test('clips are laid, saved as one list and combined only on request', { t
     make('song.mp3', '-f', 'lavfi', '-i', 'sine=frequency=880:duration=4', '-ac', '2'),
     make('broll.mp4', '-f', 'lavfi', '-i', 'color=c=red:size=160x90:rate=30:duration=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p'),
   ]);
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4327', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill('SIGKILL'); done(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let attempt = 0; ; attempt++) {
-    if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* starting */ }
-    await pause(100);
-  }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', value) => {
     const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) });
     return { status: response.status, value: await response.json() };
@@ -44,6 +39,11 @@ await test('clips are laid, saved as one list and combined only on request', { t
   const range = await fetch(`${base}${song.value.mediaUrl}`, { headers: { range: 'bytes=0-9' } });
   assert.equal(range.status, 206, 'the browser can seek in the uploaded file'); await range.arrayBuffer();
   const before = (await readdir(join(storage, 'media'))).length;
+  const repeated = await send('배경 음악.mp3', await readFile(join(storage, 'song.mp3')));
+  assert.equal(repeated.value.id, song.value.id, 'reusing the same sound keeps one validated source');
+  assert.equal((await state()).clipMedia.length, 1);
+  assert.equal((await readdir(join(storage, 'media'))).length, before, 'no duplicate original or converted file');
+  assert.equal((await send('배경 음악.mp3', Buffer.from('not the same take'))).status, 400);
   assert.equal((await send('notes.mp3', Buffer.from('not music'))).status, 400);
   assert.equal((await readdir(join(storage, 'media'))).length, before, 'a refused file leaves nothing behind');
 
@@ -60,9 +60,14 @@ await test('clips are laid, saved as one list and combined only on request', { t
 
   // Sound only: the picture stream is copied, so it is the same bytes as the version.
   const packets = async path => (await run(ffmpegPath, ['-v', 'error', '-i', path, '-map', '0:v', '-c', 'copy', '-f', 'md5', '-'])).trim();
-  const started = await request('/api/clip-render', 'POST', { versionId: version.id });
+  assert.equal((await request('/api/clip-render', 'POST', { versionId: version.id, revision: 0 })).status, 409, 'never render stale clips');
+  assert.equal((await request('/api/clip-render', 'POST', { versionId: version.id, revision: '1' })).status, 400);
+  const started = await request('/api/clip-render', 'POST', { versionId: version.id, revision: 1 });
   assert.equal(started.status, 202); assert.equal(started.value.mode, 'audio');
-  const sound = await finished(); assert.equal(sound.status, 'completed', sound.error);
+  const watched = (await request(`/api/clip-render?watch=${started.value.id}`)).value;
+  assert.equal(watched.id, started.value.id);
+  const sound = watched.status === 'running' ? await finished() : watched;
+  assert.equal(sound.status, 'completed', sound.error);
   const fetched = async url => { const path = join(storage, `check-${Math.random()}.mp4`); await writeFile(path, Buffer.from(await (await fetch(`${base}${url}`)).arrayBuffer())); return path; };
   assert.equal(await packets(await fetched(sound.mediaUrl)), await packets(await fetched(version.mediaUrl)));
   const download = await fetch(`${base}${sound.mediaUrl}?download=1`); assert.match(decodeURIComponent(download.headers.get('content-disposition')), /_v1_완성본\.mp4/); await download.arrayBuffer();

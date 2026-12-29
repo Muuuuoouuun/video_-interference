@@ -1,8 +1,22 @@
 import { sequencePieces } from '../../packages/core/clip-sequence.mjs';
-import { shownSourceFrame } from '../../packages/core/live-version.mjs';
+import { shownFrameInSegment } from '../../packages/core/live-version.mjs';
 
 /** About eight seconds. Longer parts would encode much more than what changed, shorter ones start an encoder too often. */
 export const PART_FRAMES = 240;
+
+// Jump to the next source cell without walking its frames. At fractional speeds
+// the last frame may repeat, so use the same rounding rule as playback.
+function sceneEnd(segment, first, limit, edge) {
+  if (segment.speed === 1) return Math.min(limit, segment.outputIn + edge - segment.sourceIn);
+  if (shownFrameInSegment(segment, limit - 1) < edge) return limit;
+  let low = first + 1, high = limit - 1;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (shownFrameInSegment(segment, mid) < edge) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
 
 /**
  * The finished picture as parts that are encoded one by one. Their edges lie on frames of the original, so an edit
@@ -13,24 +27,33 @@ export const PART_FRAMES = 240;
  * A part without version frames (`gap`) stands where a video was inserted and shows black under it.
  */
 export function movieParts(timelineMap, sequence) {
-  const parts = [], pieces = sequencePieces(sequence);
-  let segment = 0;
-  for (const piece of pieces) {
-    let part = null, cell = -1;
-    for (let frame = piece.frameIn; frame < piece.frameOut; frame++) {
-      while (frame >= timelineMap[segment].outputOut) segment++;
-      const { sourceIn, outputIn, speed } = timelineMap[segment], shown = shownSourceFrame([timelineMap[segment]], frame), here = Math.floor(shown / PART_FRAMES);
-      if (!part || here !== cell || part.frames === PART_FRAMES) { part = { start: piece.start + frame - piece.frameIn, frameIn: frame, frames: 0, scenes: [] }; parts.push(part); cell = here; }
-      part.frames++;
-      const scene = part.scenes.at(-1);
-      if (scene?.segment === segment) { scene.frames++; scene.to = shown + 1; }
-      else part.scenes.push({ segment, from: shown, to: shown + 1, speed, frames: 1, ...(speed === 1 ? {} : { origin: sourceIn, step: frame - outputIn }) });
+  const parts = [];
+  let index = 0;
+  for (const piece of sequencePieces(sequence)) {
+    let frame = piece.frameIn, part, edge = 0;
+    while (frame < piece.frameOut) {
+      while (frame >= timelineMap[index].outputOut) index++;
+      const segment = timelineMap[index], from = shownFrameInSegment(segment, frame);
+      if (!part || from >= edge || part.frames === PART_FRAMES) {
+        edge = (Math.floor(from / PART_FRAMES) + 1) * PART_FRAMES;
+        part = { start: piece.start + frame - piece.frameIn, frameIn: frame, frames: 0, scenes: [] };
+        parts.push(part);
+      }
+      const limit = Math.min(piece.frameOut, segment.outputOut, frame + PART_FRAMES - part.frames);
+      const end = sceneEnd(segment, frame, limit, edge);
+      const scene = { from, to: shownFrameInSegment(segment, end - 1) + 1, speed: segment.speed, frames: end - frame };
+      if (segment.speed !== 1) {
+        scene.origin = segment.sourceIn;
+        scene.step = frame - segment.outputIn;
+      }
+      part.scenes.push(scene);
+      part.frames += scene.frames;
+      frame = end;
     }
   }
   for (const gap of sequence.gaps) for (let into = 0; into < gap.length; into += PART_FRAMES) {
     parts.push({ start: gap.start + into, gap: true, frames: Math.min(PART_FRAMES, gap.length - into), scenes: [] });
   }
-  for (const part of parts) for (const scene of part.scenes) delete scene.segment;
   return parts.sort((left, right) => left.start - right.start);
 }
 

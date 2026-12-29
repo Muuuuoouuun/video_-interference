@@ -3,7 +3,7 @@ import { Check, Clock3, Brackets, FileText, MessageSquare, SlidersHorizontal, Ty
 import { isSameVersion } from '../../../../packages/core/drafts.mjs';
 import { versionName } from '../editLabels';
 import type { Attachment, Comment, EditOp, Region, Version, FeedbackCategory } from '../../../../packages/core/types';
-import { projectComment } from '../../../../packages/core/comment-projection.mjs';
+import { createCommentProjector, type CommentProjection } from '../../../../packages/core/comment-projection.mjs';
 import { selectFeedbackList } from '../../../../packages/core/feedback-list.mjs';
 import type { FeedbackSort } from '../../../../packages/core/feedback-list.mjs';
 import { projectDrawings } from '../../../../packages/core/drawing-anchors.mjs';
@@ -25,13 +25,16 @@ interface Props { /** Replaces the plain title, for example with a switch betwee
 interface CommentDraft { text: string; sceneDescription: string; originalText: string; originalSceneDescription: string; category: FeedbackCategory; originalCategory: FeedbackCategory }
 function isChangedDraft(draft: CommentDraft) { return draft.text !== draft.originalText || draft.sceneDescription !== draft.originalSceneDescription || draft.category !== draft.originalCategory; }
 
-type CommentProjection = ReturnType<typeof projectComment>;
+function bundleRevision(comment: Comment, operations: EditOp[] = []) {
+  return JSON.stringify(comment.layerChange
+    ? { change: comment.layerChange, operations }
+    : { text: comment.text, sceneDescription: comment.sceneDescription, supplement: comment.supplements?.at(-1)?.id, createdAt: comment.createdAt });
+}
+
 type Setter<T> = Dispatch<SetStateAction<T>>;
 /** Everything a card reads besides its own comment and selection. Event handlers here have a fixed identity. */
 interface CardShared {
-  opsByComment: Map<string, EditOp[]>; versionsById: Map<string, Version>; projections: Map<string, CommentProjection>;
-  drawingStates: Map<string, { scenes: number; deleted: number; unavailable: number }>; bundleRevisions: Map<string, string>;
-  numberById: Map<string, number>; attachmentsByComment: Map<string, Attachment[]>;
+  opsByComment: Map<string, EditOp[]>; versionsById: Map<string, Version>; attachments: Attachment[];
   contextBundles: Record<string, { revision: string; result: PreparedContextBundle }>;
   commentDrafts: Record<string, CommentDraft>; supplementDrafts: Record<string, string>;
   versions: Version[]; currentVersion: Version; editingMode: boolean; busy: boolean;
@@ -66,9 +69,10 @@ function settleIntoView(target: () => Element | null, frames = 8) {
 
 function rangeLabel(frameIn: number, frameOut: number) { return frameOut - frameIn === 1 ? time(frameIn) : `${time(frameIn)} – ${time(frameOut)}`; }
 
+const supplementFormat = new Intl.DateTimeFormat('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' });
 function supplementTime(value: string) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Seoul' });
+  return Number.isNaN(date.getTime()) ? '' : supplementFormat.format(date);
 }
 
 export const RequestPanel = memo(function RequestPanel({ heading, hidden = false, headerActions, keyboardEnabled = true, editingMode = false, revealToken = 0, comments, attachments, ops, versions, currentVersion, selectedId, busy, onSelect, onSelectAuthored, onOp, onInterpret, onPrepareContextBundle, onSupplement, onEditComment, onDeleteComment, onDraftChange, previewOpId, onPreviewOverlay, onTranscribe, transcribingId }: Props) {
@@ -148,27 +152,13 @@ export const RequestPanel = memo(function RequestPanel({ heading, hidden = false
     return () => cancelAnimationFrame(raf);
   }, [resumeCommentId, editingCommentId, filter, searchQuery]);
   const versionsById = useMemo(() => new Map(versions.map(version => [version.id, version])), [versions]);
-  const attachmentsByComment = useMemo(() => new Map(comments.map(comment => {
-    const linked = new Set(comment.attachmentIds);
-    if (comment.voiceAssetId) linked.add(comment.voiceAssetId);
-    return [comment.id, attachments.filter(attachment => linked.has(attachment.id))];
-  })), [comments, attachments]);
-  const projections = useMemo(() => new Map(comments.map(comment => {
-    const authored = versionsById.get(comment.versionId);
-    return [comment.id, authored ? projectComment(comment, authored, currentVersion) : { status: 'unavailable' as const, ranges: [], contextFrame: null, contextStatus: 'unavailable' as const }];
-  })), [comments, versionsById, currentVersion]);
-  const drawingStates = useMemo(() => new Map(comments.map(comment => {
-    const drawings = projectDrawings(comment, versionsById.get(comment.versionId), currentVersion);
-    return [comment.id, { scenes: new Set(drawings.filter(item => item.status === 'present').map(item => item.frame)).size, deleted: drawings.filter(item => item.status === 'deleted').length, unavailable: drawings.filter(item => item.status === 'unavailable').length }];
-  })), [comments, versionsById, currentVersion]);
+  const project = useMemo(() => createCommentProjector(versions, currentVersion), [versions, currentVersion]);
+  const projections = useMemo(() => new Map(comments.map(comment => [comment.id, project(comment)])), [comments, project]);
   const opsByComment = useMemo(() => {
     const groups = new Map<string, EditOp[]>();
     for (const op of ops) { const group = groups.get(op.commentId); if (group) group.push(op); else groups.set(op.commentId, [op]); }
     return groups;
   }, [ops]);
-  const bundleRevisions = useMemo(() => new Map(comments.map(comment => [comment.id, comment.layerChange
-    ? JSON.stringify({ change: comment.layerChange, operations: opsByComment.get(comment.id) ?? [] })
-    : JSON.stringify({ text: comment.text, sceneDescription: comment.sceneDescription, supplement: comment.supplements?.at(-1)?.id, createdAt: comment.createdAt })])), [comments, opsByComment]);
   useEffect(() => {
     if (!revealToken || !selectedId || lastRevealToken.current === revealToken) return;
     lastRevealToken.current = revealToken;
@@ -303,7 +293,7 @@ export const RequestPanel = memo(function RequestPanel({ heading, hidden = false
   async function prepareContext(comment: Comment) {
     if (busy || bundleInFlight.current) return;
     bundleInFlight.current = true; setPreparingBundleId(comment.id);
-    const revision = bundleRevisions.get(comment.id)!;
+    const revision = bundleRevision(comment, opsByComment.get(comment.id));
     try {
       const result = await onPrepareContextBundle(comment.id);
       if (result) setContextBundles(previous => ({ ...previous, [comment.id]: { revision, result } }));
@@ -340,7 +330,7 @@ export const RequestPanel = memo(function RequestPanel({ heading, hidden = false
   const cardHandlers = useStableHandlers({ selectFromList, startCommentEdit, deleteComment, saveCommentEdit, cancelCommentEdit, onSelectAuthored, saveEdit, startEdit, onOp, onPreviewOverlay, operationBlocked, prepareContext, onInterpret, saveSupplement, cancelSupplement, onTranscribe });
   // Everything a card reads, except the selection: the object keeps its identity until one of these values changes.
   const cardShared = useShallowStable<CardShared>({
-    opsByComment, editingMode, busy, savingSupplementId, savingCommentId, deletingCommentId, commentDrafts, editingCommentId, supplementDrafts, versionsById, projections, drawingStates, contextBundles, bundleRevisions, currentVersion, numberById, supplementing, versions, failedCommentId, attachmentsByComment, transcribingId, editing, editValue, previewOpId, positioning, preparingBundleId, failedSupplementId,
+    opsByComment, editingMode, busy, savingSupplementId, savingCommentId, deletingCommentId, commentDrafts, editingCommentId, supplementDrafts, versionsById, contextBundles, currentVersion, supplementing, versions, failedCommentId, attachments, transcribingId, editing, editValue, previewOpId, positioning, preparingBundleId, failedSupplementId,
     setSupplementing, setFailedSupplementId, setResumeSupplementId, setCommentDrafts, setFailedCommentId, setEditValue, setPositioning, setSupplementDrafts,
     ...cardHandlers, onTranscribe: onTranscribe ? cardHandlers.onTranscribe : undefined,
   });
@@ -364,7 +354,10 @@ export const RequestPanel = memo(function RequestPanel({ heading, hidden = false
     {searchQuery.trim() || filter !== 'all' ? <div className="rq-results-summary" role="status"><span>{visible.length}개 표시 · 전체 {comments.length}개</span><button type="button" onClick={resetListFilters}>전체 보기</button></div> : null}
     </div>
     <div className="request-list">
-      {visible.length === 0 ? <div className="empty-requests"><MessageSquare size={24}/><p>{comments.length === 0 ? '아직 피드백이 없습니다.' : searchQuery.trim() ? '검색에 맞는 피드백이 없습니다.' : '이 분류의 피드백이 없습니다.'}</p>{searchQuery || filter !== 'all' ? <button type="button" className="outline-mint" onClick={resetListFilters}>검색·필터 초기화</button> : null}</div> : visible.map(comment => <FeedbackCard key={comment.id} comment={comment} selected={selectedId === comment.id} shared={cardShared}/>)}
+      {visible.length === 0 ? <div className="empty-requests"><MessageSquare size={24}/><p>{comments.length === 0 ? '아직 피드백이 없습니다.' : searchQuery.trim() ? '검색에 맞는 피드백이 없습니다.' : '이 분류의 피드백이 없습니다.'}</p>{searchQuery || filter !== 'all' ? <button type="button" className="outline-mint" onClick={resetListFilters}>검색·필터 초기화</button> : null}</div> : visible.map(comment => (
+        <FeedbackCard key={comment.id} comment={comment} selected={selectedId === comment.id}
+          index={numberById.get(comment.id)!} projection={projections.get(comment.id)!} shared={cardShared}/>
+      ))}
     </div>
   </section>;
 });
@@ -373,8 +366,10 @@ export const RequestPanel = memo(function RequestPanel({ heading, hidden = false
  * One feedback card. Memoized so selecting, stepping or typing elsewhere re-renders only the cards that changed:
  * `shared` keeps its identity until a value any card reads actually changes.
  */
-const FeedbackCard = memo(function FeedbackCard({ comment, selected, shared }: { comment: Comment; selected: boolean; shared: CardShared }) {
-  const { opsByComment, editingMode, busy, savingSupplementId, savingCommentId, deletingCommentId, commentDrafts, editingCommentId, supplementDrafts, versionsById, projections, drawingStates, contextBundles, bundleRevisions, currentVersion, numberById, supplementing, versions, failedCommentId, attachmentsByComment, transcribingId, editing, editValue, previewOpId, positioning, preparingBundleId, failedSupplementId } = shared;
+const FeedbackCard = memo(function FeedbackCard({ comment, index, projection, selected, shared }: {
+  comment: Comment; index: number; projection: CommentProjection; selected: boolean; shared: CardShared;
+}) {
+  const { opsByComment, editingMode, busy, savingSupplementId, savingCommentId, deletingCommentId, commentDrafts, editingCommentId, supplementDrafts, versionsById, contextBundles, currentVersion, supplementing, versions, failedCommentId, attachments, transcribingId, editing, editValue, previewOpId, positioning, preparingBundleId, failedSupplementId } = shared;
   const { setSupplementing, setFailedSupplementId, setResumeSupplementId, setCommentDrafts, setFailedCommentId, setEditValue, setPositioning, setSupplementDrafts } = shared;
   const { selectFromList, startCommentEdit, deleteComment, saveCommentEdit, cancelCommentEdit, onSelectAuthored, saveEdit, startEdit, onOp, onPreviewOverlay, operationBlocked, prepareContext, onInterpret, saveSupplement, cancelSupplement, onTranscribe } = shared;
     const related = opsByComment.get(comment.id) ?? [];
@@ -393,13 +388,24 @@ const FeedbackCard = memo(function FeedbackCard({ comment, selected, shared }: {
     const unsavedSupplement = Boolean(supplementDrafts[comment.id]?.trim());
     const opBusy = supplementBusy || unsavedEdit || unsavedSupplement;
     const authored = versionsById.get(comment.versionId);
-    const projection = projections.get(comment.id)!;
-    const drawingState = drawingStates.get(comment.id)!;
+    const linkedAttachments = useMemo(() => {
+      if (!comment.attachmentIds.length && !comment.voiceAssetId) return [];
+      const linked = new Set(comment.attachmentIds);
+      if (comment.voiceAssetId) linked.add(comment.voiceAssetId);
+      return attachments.filter(attachment => linked.has(attachment.id));
+    }, [comment, attachments]);
+    const drawingState = useMemo(() => {
+      const drawings = projectDrawings(comment, authored, currentVersion);
+      return {
+        scenes: new Set(drawings.filter(item => item.status === 'present').map(item => item.frame)).size,
+        deleted: drawings.filter(item => item.status === 'deleted').length,
+        unavailable: drawings.filter(item => item.status === 'unavailable').length,
+      };
+    }, [comment, authored, currentVersion]);
     const prepared = contextBundles[comment.id];
-    const bundle = prepared?.revision === bundleRevisions.get(comment.id) ? prepared.result : undefined;
+    const bundle = prepared && prepared.revision === bundleRevision(comment, related) ? prepared.result : undefined;
     const differentVersion = !isSameVersion(authored, currentVersion), canOpenAuthored = differentVersion || projection.status !== 'present' && comment.versionId !== currentVersion.id;
     const mappedLabel = projection.status === 'deleted' ? '현재 버전에서 삭제된 구간' : projection.status === 'unavailable' ? '현재 버전에서 위치 확인 불가' : projection.ranges.map(range => rangeLabel(range.frameIn, range.frameOut)).join(', ');
-    const index = numberById.get(comment.id)!;
     const showAuthoredPosition = differentVersion || !authored || projection.status !== 'present';
     const supplementButton = !isLayerChange ? <button type="button" id={`supplement-feedback-${comment.id}`} className="quiet rq-supplement-toggle" aria-label={isNote ? '메모 추가' : '추가 지시'} disabled={supplementBusy || hasApplied} aria-expanded={supplementing === comment.id} aria-controls={supplementing === comment.id ? `supplement-form-${comment.id}` : undefined} onClick={() => { setSupplementing(comment.id); setFailedSupplementId(null); setResumeSupplementId(comment.id); }} title={hasApplied ? '이미 적용된 요청입니다. 새 요청을 남겨 주세요.' : isNote ? '원문을 유지하고 메모를 덧붙입니다.' : '원문을 유지하고 편집 지시를 덧붙입니다.'}><Plus size={14}/><span className="rq-action-text">{isNote ? '메모 추가' : '추가 지시'}</span></button> : null;
     const cardActions = <div className="rq-card-actions" role="group" aria-label={`피드백 ${index} 관리`}>
@@ -438,7 +444,7 @@ const FeedbackCard = memo(function FeedbackCard({ comment, selected, shared }: {
         <div className="rq-editor-footer"><button type="button" className="quiet" disabled={supplementBusy} onClick={() => cancelCommentEdit(comment.id)} title="취소 (Esc)">취소<kbd aria-hidden="true">Esc</kbd></button><button type="submit" className="outline-mint" disabled={supplementBusy || !canSaveEdit} title="저장 (Enter) · Shift + Enter로 줄바꿈">{savingCommentId === comment.id ? <LoaderCircle size={13} className="spinning"/> : <Check size={13}/>}수정 저장<kbd aria-hidden="true">Enter</kbd></button></div>
       </form>}
       {supplements.length > 0 ? <ol className="rq-supplement-history" aria-label={isNote ? '메모 보완 기록' : '추가 지시 기록'}>{supplements.map((supplement, supplementIndex) => <li key={supplement.id}><div><span>{isNote ? '메모 보완' : '추가 지시'} {supplementIndex + 1}</span><time dateTime={supplement.createdAt}>{supplementTime(supplement.createdAt)}</time></div><p>{supplement.text}</p></li>)}</ol> : null}
-      <AttachmentGallery compact disabled={busy} onTranscribe={onTranscribe} transcribingId={transcribingId} attachments={attachmentsByComment.get(comment.id)!}/>
+      <AttachmentGallery compact disabled={busy} onTranscribe={onTranscribe} transcribingId={transcribingId} attachments={linkedAttachments}/>
       {comment.clarification ? <p className="clarification">{comment.clarification}</p> : null}
       {(editingMode || isLayerChange ? related : []).map(op => {
         const Icon = icons[op.type];

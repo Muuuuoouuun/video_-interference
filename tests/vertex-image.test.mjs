@@ -66,7 +66,7 @@ test('provider failures and ambiguous multiple images do not retry and IDs remai
 
 test('a symlinked output directory is rejected before provider call', async t => {
   const f = await fixture(t); const elsewhere = join(f.options.storageRoot, 'elsewhere');
-  await mkdir(elsewhere); await symlink(elsewhere, join(f.options.storageRoot, 'vertex-images'));
+  await mkdir(elsewhere); await symlink(elsewhere, join(f.options.storageRoot, 'vertex-images'), process.platform === 'win32' ? 'junction' : 'dir');
   let calls = 0;
   await assert.rejects(generateVertexImage(f.options, { getAuthHeaders: async () => new Headers({ authorization: 'Bearer token' }), fetchImpl: async () => { calls++; return f.response(); } }), { code: 'UNSAFE_OUTPUT' });
   assert.equal(calls, 0);

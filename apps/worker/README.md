@@ -1,6 +1,6 @@
 # Local worker API
 
-Run `node apps/worker/server.mjs`. Node 25, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. `VI_PROXY_PRESET` selects the x264 preset of the review proxy only (default `superfast`; `veryfast` gives smaller proxies and slower imports); renders keep their own settings.
+Run `node apps/worker/server.mjs`. Node 22.13 or later, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH`, `VI_VIDEO_ENCODER`, `VI_AUDIO_ENCODER` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. `VI_PROXY_PRESET` selects the x264 preset for review files. The default is `superfast`. The `veryfast` preset gives smaller proxies and slower imports. MP4 exports keep their own settings.
 
 `GET /api/state` returns `BootstrapState` from `packages/core/types.ts`: a complete `AppState`, or `{empty:true, capabilities}` when no source is open. A missing sample does not prevent server startup; use `POST /api/assets` to initialize the workspace. Every frame range uses canonical 30 fps, with an exclusive out frame. Import keeps the uploaded source and creates a 30 fps proxy. Every render decodes that preserved source, rather than re-encoding a preceding output version. Versions retain immutable operation snapshots and source-to-output maps. A speed factor is absolute relative to source speed; the newest operation wins where speed or whole-track volume requests overlap. Cuts are additive; trim operations retain their intersection. Graphics in removed ranges disappear from output.
 
@@ -45,7 +45,7 @@ Clips (`AppState.clips`) are music and video laid over a version as a live layer
 | `PATCH /api/project` | JSON `{activeVersionId}`; completed version only | `Project` |
 | `POST /api/clip-media` | Raw music or video body; encoded `x-file-name` | `ClipMedia`. H.264 MP4, AAC and WAV are used as uploaded; other sound is unpacked to WAV and other video becomes H.264 once. Dropping the connection cancels it |
 | `PUT /api/clips` | JSON `{clips: TimelineClip[], revision}` | `{clips, clipRevision}`; replaces the whole list. 409 when `revision` is not the current `AppState.clipRevision` |
-| `POST /api/clip-render` | JSON `{versionId}` | `ClipRender`, HTTP 202. `GET` reads the latest one, `DELETE` cancels a running one |
+| `POST /api/clip-render` | JSON `{versionId, revision?}` | `ClipRender`, HTTP 202. An outdated clip revision returns 409. `GET` reads the latest record. `GET ?watch=<id>` waits for that running job to finish or for 500 ms. `DELETE` requests cancellation. |
 | `GET /api/scan` | — | `{assetId, durationFrames, fps, levels, cuts}`: how loud each frame of the original is (dB, `null` without sound) and its estimated scene changes. Measured here once and cached in `sound/`; drives the timeline's waveform, the pause finder and the text for AI plans |
 | `GET/HEAD /media/:id` | Optional byte `Range`; `?download=1` adds download header | Stream with byte ranges |
 
@@ -63,13 +63,23 @@ Region edits are allowed for overlay/subtitle operations and require finite norm
 
 For Vertex editing interpretation, set `VI_INTERPRETER_PROVIDER=vertex` and `VERTEX_PROJECT_ID` in the ignored `.env.vertex.local` file and configure Google Application Default Credentials in the worker environment. An explicit interpretation sends the selected still, request and additional instruction text, annotation coordinates and up to three attached images to Vertex Gemini 3.8. It does not send the full video or voice audio; multiple drawing-frame contexts remain unsupported. A model error is reported without falling back to another paid API. The example comments generated on startup always use local rules and make no AI call. Returned operations remain proposals until a person approves them.
 
-Without an explicit provider, interpretation uses a small local rules parser unless both `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` are configured, in which case the existing Claude adapter is used. Set `VI_INTERPRETER_PROVIDER=local-rules` to explicitly select local parsing. Neither local parsing nor Vertex interpretation provides voice transcription in this draft.
+Use `VI_INTERPRETER_PROVIDER=anthropic` and `ANTHROPIC_MODEL` in `.env.worker.local` for Claude. Set `VI_ANTHROPIC_ENV_FILE` to a private dotenv file containing `ANTHROPIC_API_KEY_VIDEO`, or supply `ANTHROPIC_API_KEY` directly to the worker. A configured file takes precedence and never falls back to another key. The app also detects Claude when both credentials are available and no provider is set. Missing credentials keep interpretation local. Set `VI_INTERPRETER_PROVIDER=local-rules` to select local parsing explicitly.
+
+The plan button sends the text shown in the dialog. A focused request keeps the selected comment's original number and omits other comments. A revision includes the previous answer only when explicitly selected. The worker rebuilds the brief and rejects a stale preview. The separate interpretation action can also send scene and reference images. Voice transcription runs locally. `npm run check:claude` checks configuration offline. Adding `-- --live` makes one billable request with a fixed example.
 
 When available, the initial project copies the repository-local `fixtures/demo.mp4` as “인터랙티브 수업” and seeds two unapproved requests: source 5–9 seconds at 2× and 9–12 seconds with the subtitle “배움이 이어지는 순간”. Without that optional sample, the server starts empty and accepts a user video. Import limits are 10 minutes, SDR, 2 GB video, 50 MB image and 100 MB voice. Only static images are accepted as visual attachments in this draft. It serves a production `dist/` if present. Opening another source archives the preceding workspace state as a JSON file in `storage/archives/` and preserves its media files.
 
 Security: loopback binding, exact Host/Origin checks, cross-site request rejection, no permissive CORS, generated storage paths, no caller-provided commands or filesystem paths, image decoding validation, ffprobe media validation, subprocess argument arrays with no shell, and approval validation before rendering. SQLite persists the local project and immutable render snapshots. Interrupted jobs are marked failed on restart.
 
 ## MP4 exports in parts
+
+`npm run dev:local` uses ports 4327 and 4328 and a separate `storage/local/` directory. It loads media preferences, forces rule-based interpretation, and disables generation. Tests bind the worker to port 0 and get its actual URL from that child's readiness message. They can run alongside a live editor without sending samples to it.
+
+The optional `.env.media.local` setting `VI_VIDEO_ENCODER=nvenc` selects H.264 NVENC at 720p and larger. On Windows `VI_AUDIO_ENCODER=aac_mf` enables Media Foundation for clip exports. Defaults are libx264 and AAC. If hardware is unavailable the worker retries in software. A cancelled job stops the queue. A forced `VI_PROXY_PRESET` keeps the software review encoder.
+
+When a new review is encoded with the delivery profile, `review-stream.mjs` checks the 30 fps packet clock and keyframe boundaries before allowing unchanged groups of 15 frames to be copied. The file identities, dimensions, frame count, FFmpeg version and profile must still match at export. Only complete unchanged groups are eligible. Modified frames are decoded from the original. Overlays and audio are tracked separately. A video with `fit: 'cover'` is center-cropped to fill its region, and missing `fit` keeps the entire picture visible. This applies both to live previews and to exports.
+
+For 20-second to 10-minute exports at 720p and above, `writeIndexedMp4` reserves space for the MP4 index at the front of the file. This avoids moving the media data a second time. If the sample tables do not fit, the worker retries with FFmpeg's standard fast-start pass. Short and low-resolution clips use that pass directly. See [measurements and test conditions](../../docs/편집속도검증.md).
 
 `renderVideo` (`engine.mjs`) hands an export to `writeMovie` (`movie.mjs`). `movieParts` (`movie-parts.mjs`) splits the
 finished picture into parts of up to 240 frames whose edges lie on fixed frames of the original, so an edit only changes
@@ -86,8 +96,7 @@ parts, then everything is joined without encoding (`setts` puts each picture bac
   changes on the way.
 - Parts are written under a temporary name and renamed, so a cancelled export leaves only finished parts, which the next
   one uses. About 2 GB are kept, the latest first. Deleting the folder is safe.
-- Half as many parts as cores run side by side, at most six, and fewer for pictures larger than 1080p. `partsAtOnce`
-  overrides that; `node scripts/benchmark-movie.mjs --video <file> --at-once 2,4,6` compares values on a computer.
+- The queue starts longer encodes first, with up to six NVENC jobs or three CPU jobs, subject to core count and resolution. Audio runs alongside pictures. `partsAtOnce` overrides the default for measurements. Use `node --env-file-if-exists=.env.media.local scripts/benchmark-movie.mjs --video <file> --ingest --at-once 2,4,6` to compare queue sizes.
 - A version may have 300 scenes (`SEGMENT_LIMIT`). FFmpeg looks through all filters at every step, so the sound of many
   scenes is split in groups: 300 scenes of a ten-minute talk took 33 s before and 3.7 s now, with identical samples.
 

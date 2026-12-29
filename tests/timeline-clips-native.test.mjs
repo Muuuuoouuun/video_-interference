@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { ffmpegPath, probe, renderVideo, run } from '../apps/worker/engine.mjs';
 import { mixClipAudio, prepareClipMedia } from '../apps/worker/timeline-clips.mjs';
+import { soundEffectWav } from '../packages/core/sound-effects.mjs';
 
 const work = await mkdtemp(join(tmpdir(), 'video-interference-clips-')), rate = 48000;
 const ffmpeg = args => run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...args]);
@@ -37,6 +38,33 @@ async function frames(path, numbers) {
 }
 const near = (actual, expected, tolerance, message) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, got ${actual}`);
 const isBlue = ([red, green, blue]) => blue > 180 && red < 60 && green < 60;
+
+test('switching the same shot between contain and cover changes the cached picture, with no stretching or bleed', async () => {
+  const path = at('tall.mp4');
+  // A tall red frame with a white square in the middle. Filling a wide
+  // canvas must crop the top and bottom without squashing the square.
+  await ffmpeg(['-f', 'lavfi', '-i', 'color=c=red:s=180x320:r=30:d=1,drawbox=x=65:y=135:w=50:h=50:color=white:t=fill',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path]);
+  const render = async (fit, whole = false) => {
+    const name = whole ? 'entire' : fit, outputPath = at(name + '.mp4');
+    const result = await renderVideo({ asset, sourcePath: at('base.mp4'), ops: [], outputPath,
+      workingDirectory: at('aspect-jobs', name), ...(whole ? { sceneScoresPath: at('cover-scores.txt') } : {}),
+      clips: [clip({ kind: 'video', path, fit, frameIn: 30, frameOut: 60, hasAudio: false, volume: 0 })] });
+    assert.ok(!result.diagnostics.reusedMovie);
+    return frames(outputPath, [29, 30, 59, 60]);
+  };
+  const [, contained] = await render('contain');
+  assert.ok(isBlue(contained(10, 90)) && contained(160, 90)[1] > 200);
+  for (const whole of [false, true]) {
+    const [before, first, last, after] = await render('cover', whole);
+    assert.ok(isBlue(before(160, 90)) && isBlue(after(160, 90)));
+    for (const picture of [first, last]) {
+      for (const x of [4, 315]) assert.ok(picture(x, 90)[0] > 200 && picture(x, 90)[1] < 30);
+      assert.ok(picture(160, 55)[1] > 200 && picture(160, 35)[1] < 30);
+      assert.ok(picture(195, 90)[1] > 200 && picture(215, 90)[1] < 30);
+    }
+  }
+});
 /** Each exported frame shows exactly the given frame of a source file; neighbouring source frames differ by more than the tolerance. */
 async function samePictures(path, expected) {
   const shown = await frames(path, expected.map(([number]) => number));
@@ -79,6 +107,43 @@ test('a version without sound still gets the music', async () => {
   const song = await prepareClipMedia({ uploadPath: at('song.mp3'), directory: work, id: 'silent' });
   await mixClipAudio({ asset, versionPath: at('silent.mp4'), durationFrames: 180, outputPath: at('scored.mp4'), clips: [clip({ kind: 'audio', path: song.path, channels: song.channels, frameIn: 0, frameOut: 118 })] });
   const sound = await pcm(at('scored.mp4')); near(level(sound, 1500, 1.2, 3.8), 0.4, 0.02, 'music level'); near(level(sound, 1500, 4.2, 5.8), 0, 0.003, 'silence after');
+});
+
+test('a short effect starts on its sample, a muted cover keeps the base sound, and replacing it switches only that range', async () => {
+  const effectPath = at('click.wav'), samples = soundEffectWav('click');
+  await writeFile(effectPath, Buffer.from(samples));
+  const sound = clip({ id: 'click', kind: 'audio', path: effectPath, frameIn: 31, frameOut: 36 });
+  const cover = clip({ id: 'cover', kind: 'video', path: at('counter.mp4'), frameIn: 65, frameOut: 96, volume: 0 });
+  const exportWith = async (picture, file) => {
+    const outputPath = at(file + '.mp4');
+    const result = await renderVideo({ asset, sourcePath: at('base.mp4'), ops: [], outputPath,
+      workingDirectory: at('cue-jobs', file), clips: [sound, picture] });
+    const track = (await probe(outputPath)).streams.find(stream => stream.codec_type === 'audio');
+    near(Number(track.start_time), 0, 1 / rate, 'no audio offset');
+    near(Number(track.duration), 6, 0.001, 'no missing audio packet');
+    return { data: await pcm(outputPath), result, outputPath };
+  };
+  const first = await exportWith(cover, 'cover');
+  const before = await pcm(at('base.mp4')), wave = new Int16Array(samples, 44);
+  let best = { lag: Infinity, energy: 0 };
+  for (let lag = -1600; lag <= 1600; lag++) {
+    let energy = 0;
+    for (let i = 0; i < 1100; i++) {
+      const offset = 2 * (31 * 1600 + lag + i);
+      energy += wave[i] * (first.data.readInt16LE(offset) - before.readInt16LE(offset));
+    }
+    if (energy > best.energy) best = { lag, energy };
+  }
+  assert.ok(Math.abs(best.lag) <= 1, `click moved ${best.lag} samples`);
+  near(level(first.data, 300, 2.4, 3), 0.2, 0.015, 'base kept');
+  near(level(first.data, 1500, 2.4, 3), 0, 0.003, 'no hidden overlay sound');
+  const replacement = await exportWith({ ...cover, volume: 1, originalVolume: 0 }, 'replaced');
+  assert.equal(replacement.result.diagnostics.encodedParts, 0, 'changing the mix reuses the picture');
+  near(level(replacement.data, 300, 2.4, 3), 0, 0.003, 'original muted only during replacement');
+  near(level(replacement.data, 1500, 2.4, 3), 0.4, 0.02, 'replacement audible');
+  near(level(replacement.data, 300, 3.21, 3.5), 0.2, 0.015, 'original returns');
+  const [left, start, end, right] = await frames(first.outputPath, [64, 65, 95, 96]);
+  assert.deepEqual([left, start, end, right].map(pixel => isBlue(pixel(160, 90))), [true, false, false, true]);
 });
 
 test('video clips cover exactly their frames, show the trimmed content and respect their place', async () => {

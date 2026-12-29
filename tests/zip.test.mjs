@@ -4,12 +4,13 @@ import { execFile } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unzipPath } from '../scripts/verification-tools.mjs';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { writeZip } from '../apps/worker/zip.mjs';
 
 const exec = promisify(execFile);
-const unzipAvailable = await access('/usr/bin/unzip').then(() => true, () => false);
+const unzipAvailable = await access(unzipPath).then(() => true, () => false);
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'vi-zip-')); t.after(() => rm(root, { recursive: true, force: true }));
@@ -26,12 +27,12 @@ async function fixture(t) {
 }
 
 async function unpackAndCompare(t, root, archive, files) {
-  const listed = (await exec('/usr/bin/unzip', ['-Z1', archive])).stdout.trim().split('\n');
+  const listed = (await exec(unzipPath, ['-Z1', archive])).stdout.trim().split('\n');
   assert.deepEqual(listed, Object.keys(files), 'entries keep the requested order and relative paths');
-  await exec('/usr/bin/unzip', ['-tq', archive]);
-  const out = join(root, 'unpacked'); await exec('/usr/bin/unzip', ['-q', archive, '-d', out]);
+  await exec(unzipPath, ['-tq', archive]);
+  const out = join(root, 'unpacked'); await exec(unzipPath, ['-q', archive, '-d', out]);
   for (const [name, bytes] of Object.entries(files)) assert.deepEqual(await readFile(join(out, name)), bytes, name);
-  const verbose = (await exec('/usr/bin/unzip', ['-v', archive])).stdout;
+  const verbose = (await exec(unzipPath, ['-v', archive])).stdout;
   assert.match(verbose, /Defl:N.*feedback\.md/, 'text is deflated'); assert.match(verbose, /Stored.*frame-000001\.jpg/, 'JPEG is stored');
 }
 

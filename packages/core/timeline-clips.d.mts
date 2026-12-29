@@ -10,13 +10,15 @@ export const CLIP_FULL_REGION: Readonly<Region>;
 export interface ResolvedClip {
   id: string; mediaId: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
   frameIn: number; frameOut: number; trimIn: number;
-  volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region;
+  volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region; fit?: TimelineClip['fit'];
   /** Set for an insert: the version frame it opens the timeline in front of. */
   insertAt?: number;
 }
-export type ClipPatch = Partial<Pick<TimelineClip, 'versionId' | 'startFrame' | 'trimIn' | 'durationFrames' | 'volume' | 'originalVolume' | 'fadeIn' | 'fadeOut' | 'region' | 'insert'>> & { /** null puts the clip back on a scene of the version. */ into?: number | null };
+export type ClipPatch = Partial<Pick<TimelineClip, 'versionId' | 'startFrame' | 'trimIn' | 'durationFrames' | 'volume' | 'originalVolume' | 'fadeIn' | 'fadeOut' | 'region' | 'fit' | 'insert'>> & { /** null puts the clip back on a scene of the version. */ into?: number | null };
 /** A change to one clip, and for an insert the neighbour it goes next to. */
 export interface ClipChange { patch: ClipPatch; beside: InsertPlace['beside'] }
+export type ClipMode = 'mix' | 'cover' | 'replace' | 'insert';
+export function clipAddition(media: Pick<ClipMedia, 'kind' | 'durationFrames' | 'hasAudio'>, sequence: Sequence, position: number, mode?: ClipMode, limit?: number): ClipChange;
 export type ClipPlacement = Omit<TimelineClip, 'id' | 'createdAt'>;
 type VersionLength = Pick<Version, 'id' | 'durationFrames'>;
 

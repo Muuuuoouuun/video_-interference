@@ -554,6 +554,7 @@ dialog[open]::backdrop { animation: vi-fade-in var(--motion-base) var(--ease-out
 @media (min-width: 901px) {
   .editor-layout > .request-rail { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
   .request-rail .request-rail-content { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+  .request-rail .request-rail-content[hidden] { display: none; }
   .request-rail .request-panel { flex: 1 1 0; min-height: 0; grid-template-rows: auto minmax(0, 1fr); }
   .request-rail .request-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
   .request-rail .saved-context-details, .request-rail .composer-wrap, .request-rail .interpreter-note { flex: 0 0 auto; }
@@ -742,7 +743,7 @@ dialog[open]::backdrop { animation: vi-fade-in var(--motion-base) var(--ease-out
 .vi-review-toolbar .oe-tools-toggle { padding: 0 6px; gap: 3px; }
 .vi-review-toolbar .vi-playback-speed select { font-family: var(--time-font); }
 /* With icon tools there is room for the total length next to the current time. */
-@container (min-width: 720px) { .vi-review-toolbar .vi-timecode > span { display: inline; } }
+@container (min-width: 852px) { .vi-review-toolbar .vi-timecode > span { display: inline; } }
 .vi-review-toolbar .vi-timecode > span { font-family: var(--time-font); font-size: 12px; }
 /* Flatter timeline pins and quieter key hints: colour carries the category, not shadow or boxes. */
 .vi-marker-rail .vi-comment-marker { border-width: 1px; border-radius: 6px; box-shadow: none; }

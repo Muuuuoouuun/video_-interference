@@ -1,6 +1,8 @@
 import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FPS, ffmpegPath, probe, run } from './engine.mjs';
+import { audioEncoder, audioOutput, withFallback, writeIndexedMp4 } from './encoding.mjs';
+import { checkLength } from './media-process.mjs';
 import { clipGraph, stereo } from './clip-graph.mjs';
 
 const fail = message => Object.assign(new Error(message), { status: 400 });
@@ -62,7 +64,13 @@ export async function mixClipAudio({ asset, versionPath, clips, durationFrames, 
   const inputs = ['-i', versionPath, ...(hasAudio ? [] : ['-f', 'lavfi', '-t', String(durationFrames / FPS), '-i', 'anullsrc=r=48000:cl=stereo'])];
   const graph = clipGraph(clips, { asset, durationFrames, firstInput: hasAudio ? 1 : 2, video: null, audio: 'base' });
   const filters = [`[${hasAudio ? 0 : 1}:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo[base]`, ...graph.filters];
-  await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, ...graph.args, '-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', `[${graph.audio}]`, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath], { durationSeconds: durationFrames / FPS, onProgress, signal });
-  const video = (await probe(outputPath, { signal })).streams.find(stream => stream.codec_type === 'video');
-  if (Number(video?.nb_frames) !== durationFrames) throw new Error(`출력 프레임 검증 실패: 예상 ${durationFrames}, 실제 ${video?.nb_frames}`);
+  await withFallback(audioEncoder(), 'aac', signal, async codec => {
+    const output = audioOutput(graph.audio, durationFrames, codec);
+    await writeIndexedMp4({ asset, durationFrames, signal }, index => run(ffmpegPath, [
+      '-y', '-hide_banner', '-loglevel', 'error', ...inputs, ...graph.args,
+      '-filter_complex', [...filters, ...output.filters].join(';'), '-map', '0:v:0', '-c:v', 'copy',
+      ...output.args, ...index, '-progress', 'pipe:1', '-nostats', outputPath,
+    ], { durationSeconds: durationFrames / FPS, onProgress, signal }));
+    await checkLength({ outputPath, durationFrames, signal });
+  });
 }

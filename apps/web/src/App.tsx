@@ -1,6 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createRef, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { FolderOpen, ShieldCheck, Layers, Film, X, LoaderCircle, Info, ListChecks, Package, Keyboard, Trash2, RotateCcw, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SquarePen, CornerUpLeft, MoreHorizontal, Check, CircleCheck, CircleAlert, FileAudio, Image as ImageIcon, AudioLines, Clapperboard, ChevronDown, Sparkles } from 'lucide-react';
+import { FolderOpen, ShieldCheck, Layers, Film, X, LoaderCircle, Info, ListChecks, Package, Keyboard, Trash2, RotateCcw, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, SquarePen, CornerUpLeft, MoreHorizontal, Check, CircleCheck, CircleAlert, FileAudio, Image as ImageIcon, AudioLines, Clapperboard, ChevronDown, Sparkles, RectangleVertical } from 'lucide-react';
 import type { AppState, Attachment, BootstrapState, Comment, Draft, DraftEdit, Drawing, EditOp, FeedbackExportResult, FeedbackCategory, InterpretResult, LayerChangeInput, LayerChangeResult, RenderLayer, ReviewMarker, Version } from '../../../packages/core/types';
 import { confirmedMutation } from '../../../packages/core/confirmed-mutation.mjs';
 import { shortcutKey } from '../../../packages/core/shortcut-key.mjs';
@@ -18,11 +18,13 @@ import { FeedbackExportDialog } from './components/FeedbackExportDialog';
 import type { PremiereExportResult } from './components/PremiereExportDialog';
 import { RequestPanel } from './components/RequestPanel';
 import type { PreparedContextBundle } from './components/RequestPanel';
+import type { FeedbackPreset } from './components/QuickFeedback';
 import { Composer } from './components/Composer';
 import type { RequestAnchor, RequestOptions } from './components/Composer';
 import type { ComposerDraftAnchor } from '../../../packages/core/composer-draft.mjs';
 import { VideoWorkspace } from './components/VideoWorkspace';
 import { useTimelineClips } from './useTimelineClips';
+import { useShortsLayout } from './useShortsLayout';
 import { mergeHistory, useDrafts, type EditPlace } from './useDrafts';
 import { useOutsideDrafts } from './useOutsideDrafts';
 import { versionName } from './editLabels';
@@ -55,12 +57,14 @@ function Deferred({ when, children }: { when: boolean; children: ReactNode }) {
 
 export function App() {
   const [data, setData] = useState<AppState|null>(null);
+  const layout = useShortsLayout(data?.asset);
   const [empty, setEmpty] = useState(false);
   const [editingMode, setEditingMode] = useState(false);
   const [projectPanelOpen, setProjectPanelOpen] = useState(false);
   const [feedbackPanelOpen, setFeedbackPanelOpen] = useState(true);
   const [feedbackAnchorMode, setFeedbackAnchorMode] = useState<'point'|'range'>('point');
   const [exportOpen, setExportOpen] = useState(false);
+  const [localOnly, setLocalOnly] = useState(false);
   const [vertexImageOpen, setVertexImageOpen] = useState(false);
   const [vertexAudioOpen, setVertexAudioOpen] = useState(false);
   const [vertexVideoOpen, setVertexVideoOpen] = useState(false);
@@ -76,6 +80,7 @@ export function App() {
   const exportInFlight = useRef(false);
   const initialized = useRef(false);
   const [error, setError] = useState('');
+  const [savingFeedback, setSavingFeedback] = useState(false);
   const [busy, setBusy] = useState(false);
   const [composerActive, setComposerActive] = useState(false);
   const [voiceAnchorLocked, setVoiceAnchorLocked] = useState(false);
@@ -116,6 +121,7 @@ export function App() {
   const markerRequests = useRef(new Set<string>());
   const load = useCallback(async () => {
     const state = await api<BootstrapState>('/api/state');
+    setLocalOnly(Boolean(state.capabilities.localOnly));
     if ('empty' in state) { setEmpty(true); setData(null); return state; }
     setEmpty(false); setData(state);
     if (!initialized.current) {
@@ -183,7 +189,7 @@ export function App() {
   const rangeActive = selectedComment ? Boolean(selectedProjectedRange && selectedProjectedRange.frameOut - selectedProjectedRange.frameIn > 1) : feedbackAnchorMode === 'range';
   const approved = data?.ops.filter(op => op.status === 'approved' && op.type !== 'note' && isSameVersion(data.versions.find(item => item.id === op.versionId), version)) ?? [];
   const draftLocked = busy || loadingFile || composerActive || voiceAnchorLocked || layerDraftOpen;
-  const unsavedWork = draftPending || supplementDraft || layerDraftOpen || composerActive;
+  const unsavedWork = savingFeedback || draftPending || supplementDraft || layerDraftOpen || composerActive;
   useEffect(() => {
     // Typed composer text is recoverable locally; drawings, uploads, recordings and card edits are not, so warn before leaving.
     if (!unsavedWork) return;
@@ -209,7 +215,7 @@ export function App() {
     finally { setBusy(false); }
   }, []);
   async function exportPremiere() {
-    if (!version || !data || busy || loadingFile || composerActive || premiereInFlight.current) return;
+    if (!version || !data || busy || loadingFile || composerActive || feedbackMutationInFlight.current || premiereInFlight.current) return;
     if (draftPending || supplementDraft || layerDraftOpen) { setError('작성 중인 피드백을 먼저 저장한 뒤 내보내 주세요.'); return; }
     premiereInFlight.current = true; setPremiereOpen(true); setPremiereResult(null); setPremiereError(''); setBusy(true);
     try { setPremiereResult(await api<PremiereExportResult>('/api/premiere-exports', 'POST', { versionId: version.id })); }
@@ -228,7 +234,7 @@ export function App() {
     finally { setTranscribingId(null); }
   }, []);
   async function exportFeedback() {
-    if (!version || !data || !data.comments.length || busy || loadingFile || composerActive || exportInFlight.current) return;
+    if (!version || !data || !data.comments.length || busy || loadingFile || composerActive || feedbackMutationInFlight.current || exportInFlight.current) return;
     if (draftPending || supplementDraft || layerDraftOpen) { setError('작성 중인 피드백을 먼저 저장한 뒤 내보내 주세요.'); return; }
     exportInFlight.current = true; setExportOpen(true); setExportResult(null); setExportError(''); setBusy(true);
     try { setExportResult(await api<FeedbackExportResult>('/api/feedback-exports', 'POST', { versionId: version.id })); }
@@ -279,6 +285,29 @@ export function App() {
     } catch { return false; }
     finally { feedbackMutationInFlight.current = false; }
   }, [mutate, selectedId]);
+  // Timestamp a routine request without stopping playback, changing the selection,
+  // discarding the draft or running interpretation. The response is the saved card.
+  const onQuickFeedback = useCallback(async (preset: FeedbackPreset) => {
+    if (!version || feedbackMutationInFlight.current) return;
+    const frame = workspacePlaybackRef.current?.readFrame() ?? liveFrame.current;
+    const span = !selectedId && feedbackAnchorMode === 'range' ? range : { in: frame, out: frame + 1 };
+    feedbackMutationInFlight.current = true;
+    // Short local saves finish in one UI update. Only show a busy state when a
+    // slower disk needs it, retaining the in-flight guard from the first tick.
+    const delayed = window.setTimeout(() => setSavingFeedback(true), 120);
+    try {
+      const comment = await api<Comment>('/api/comments', 'POST', {
+        versionId: version.id, frameIn: span.in, frameOut: span.out, contextFrame: frame,
+        kind: 'request', category: preset.category, text: preset.text, drawings: [], attachmentIds: [],
+      });
+      setData(state => !state || !state.versions.some(item => item.id === version.id) || state.comments.some(item => item.id === comment.id)
+        ? state : { ...state, comments: [...state.comments, comment] });
+      setLastSaved({ frameIn: comment.frameIn, frameOut: comment.frameOut, kind: 'request' });
+      setNotice(`${time(comment.frameIn)} · ${preset.label} 피드백 저장`, () => void onDeleteComment(comment.id));
+    } catch (error) { setError((error as Error).message); }
+    finally { window.clearTimeout(delayed); feedbackMutationInFlight.current = false; setSavingFeedback(false); }
+  }, [version, feedbackAnchorMode, range, selectedId, onDeleteComment, setNotice]);
+
   const onRestoreComment = useCallback(async (id: string) => {
     if (feedbackMutationInFlight.current) return false;
     feedbackMutationInFlight.current = true;
@@ -381,7 +410,7 @@ export function App() {
       setDrawings([]); resetDrawingHistory(); drawingContext.current = plan.frame;
     }
     draftFrame.current = plan.frame;
-    setFeedbackPanelOpen(true);
+    setFeedbackPanelOpen(true); setPanel('feedback');
     setSelectedId(null); setPreviewOpId(null); setCurrentFrame(plan.frame); setFocusFrameToken(token => token + 1);
     if (focus) requestAnimationFrame(() => textareaRef.current?.focus());
     return plan.frame;
@@ -508,8 +537,10 @@ export function App() {
     if (draftPending || supplementDraft || layerDraftOpen) { setError('작성 중인 요청과 그래픽 수정을 먼저 저장하거나 취소하세요.'); return; }
     if (importAbort.current) return;
     const controller = new AbortController(); importAbort.current = controller;
+    workspacePlaybackRef.current?.pauseAndReadFrame();
+    const player = createRef<HTMLVideoElement>();
     setLoadingFile(true); setError('');
-    setImportProgress({ name: file.name, stage: 'receiving', progress: 0, sentBytes: 0, totalBytes: file.size, stageStartedAt: Date.now() });
+    setImportProgress({ name: file.name, preview: { file, player }, stage: 'receiving', progress: 0, sentBytes: 0, totalBytes: file.size, stageStartedAt: Date.now() });
     // Upload bytes come from the browser; once the file is on disk the worker reports conversion progress.
     const poll = window.setInterval(() => {
       void api<{ active: boolean; stage?: 'receiving' | 'converting'; progress?: number }>('/api/import-status').then(status => {
@@ -520,7 +551,17 @@ export function App() {
     try {
       await upload('/api/assets', file, file.name, undefined, { signal: controller.signal, onProgress: (sentBytes, totalBytes) => setImportProgress(current => current?.stage === 'receiving' ? { ...current, sentBytes, totalBytes, progress: totalBytes ? sentBytes / totalBytes : 0 } : current) });
       setImportProgress(current => current ? { ...current, stage: 'finishing', progress: 1 } : current);
-      setData(null); setEmpty(false); initialized.current = false; const imported = await load(); if ('empty' in imported) return; setCurrentFrame(0); setRange({ in: 0, out: 1 }); setSelectedId(null); setDrawings([]); resetDrawingHistory(); setPreviewOpId(null); setCompare(false); setPanel('feedback'); setFeedbackAnchorMode('point'); setExportResult(null); setNotice('영상을 가져왔습니다. 구간을 선택하고 요청을 남겨보세요.');
+      const seconds = player.current?.currentTime ?? 0;
+      setData(null); setEmpty(false); initialized.current = false;
+      const imported = await load();
+      if ('empty' in imported) return;
+      const { fps, durationFrames } = imported.asset;
+      const frame = Math.min(durationFrames - 1, Math.floor(Math.max(0, seconds) * fps + 1e-6));
+      setCurrentFrame(frame); setRange({ in: frame, out: frame + 1 });
+      drawingContext.current = draftFrame.current = frame;
+      setSelectedId(null); setDrawings([]); resetDrawingHistory(); setPreviewOpId(null); setCompare(false);
+      setPanel('feedback'); setFeedbackAnchorMode('point'); setExportResult(null); setLastSaved(null);
+      setNotice(frame ? `미리 보던 ${time(frame)}에서 이어집니다.` : '영상을 가져왔습니다. 구간을 선택하고 요청을 남겨보세요.');
     } catch (e) {
       if (isAbortError(e)) setNotice('영상 가져오기를 취소했습니다. 기존 작업은 그대로입니다.');
       else setError((e as Error).message);
@@ -543,25 +584,30 @@ export function App() {
     <Deferred when={vertexAudioOpen}><VertexAudioDialog open={vertexAudioOpen} onClose={() => setVertexAudioOpen(false)} onLay={onLay}/></Deferred>
     <Deferred when={vertexVideoOpen}><VertexVideoDialog open={vertexVideoOpen} onClose={() => setVertexVideoOpen(false)} onLay={onLay}/></Deferred>
   </>;
-  if (empty) return <><VideoStart busy={loadingFile} error={error} progress={importProgress} onCancel={cancelImport} onImport={importFile} onError={setError} onGenerate={() => setVertexImageOpen(true)} onGenerateAudio={() => setVertexAudioOpen(true)} onGenerateVideo={() => setVertexVideoOpen(true)}/>{vertexDialogs}</>;
+  if (empty) return <><VideoStart busy={loadingFile} error={error} progress={importProgress} onCancel={cancelImport} onImport={importFile} onError={setError} onGenerate={localOnly ? undefined : () => setVertexImageOpen(true)} onGenerateAudio={localOnly ? undefined : () => setVertexAudioOpen(true)} onGenerateVideo={localOnly ? undefined : () => setVertexVideoOpen(true)}/>{vertexDialogs}</>;
   if (!data || !version) return <div className="boot"><span className="wordmark">INTERFERENCE</span><LoaderCircle className="spinning"/><p>{error || '로컬 영상을 준비하고 있습니다.'}</p>{error ? <button className="primary" onClick={() => void load().catch(e => setError((e as Error).message))}>다시 연결</button> : null}</div>;
-  const working = busy || loadingFile || composerActive || layerDraftOpen, unsaved = draftPending || supplementDraft || layerDraftOpen;
+  const working = busy || savingFeedback || loadingFile || composerActive || layerDraftOpen, unsaved = draftPending || supplementDraft || layerDraftOpen;
   const draft = drafts.draft, proposing = Boolean(draft?.proposal && !draft.proposal.acceptedAt), showsEdits = panel === 'edits' && Boolean(draft);
   const base = comparisonBase(version, data.versions, data.drafts);
   const heading = draft ? <div className="rq-panel-switch" role="group" aria-label="오른쪽 패널에 표시할 내용">
     <button type="button" aria-pressed={!showsEdits} onClick={() => setPanel('feedback')}>{editingMode ? '편집 요청' : '댓글'}<small>{data.comments.length}</small></button>
-    <button type="button" aria-pressed={showsEdits} onClick={() => setPanel('edits')}>편집<small>{drafts.edits.length}</small></button>
+    <button type="button" aria-pressed={showsEdits} disabled={composerActive || voiceAnchorLocked || layerDraftOpen} onClick={() => setPanel('edits')}>편집<small>{drafts.edits.length}</small></button>
   </div> : undefined;
   return <div className="app-shell">
     <header className="app-header">
       <div className="brand-block"><span className="wordmark">INTERFERENCE</span></div>
       <div className="header-title"><span className="project-name" title={`${data.project.name} · ${data.asset.width} × ${data.asset.height} · 30 fps`}>{data.project.name}</span><DraftTabs drafts={drafts} version={version} disabled={busy || loadingFile} onOpen={target => void selectVersion(target)}/><button type="button" className="plan-trigger" onClick={() => setPlanOpen(true)} title="AI에게 피드백을 글로 보내고, 받은 답을 시안으로 엽니다. 답을 복사한 뒤 화면에 바로 붙여넣어도 됩니다."><Sparkles size={14}/>AI 편집안</button></div>
       <div className="header-actions">
-        <HeaderMenu label="AI 생성" ariaLabel="AI 생성 메뉴" trailing={<ChevronDown size={14}/>}>
+        {layout.wide ? <button type="button" className="shorts-toggle" aria-label="쇼츠 모드" aria-pressed={layout.shorts}
+          title={layout.shorts ? '기본 배치로 전환' : '쇼츠 모드 · 영상을 왼쪽에, 댓글과 편집 도구를 오른쪽에 배치'}
+          onClick={() => { layout.toggle(); if (!layout.shorts) setFeedbackPanelOpen(true); }}>
+          <RectangleVertical size={16}/><span>쇼츠</span>
+        </button> : null}
+        {!localOnly && <HeaderMenu label="AI 생성" ariaLabel="AI 생성 메뉴" trailing={<ChevronDown size={14}/>}>
           <button className="quiet" onClick={() => setVertexImageOpen(true)} title="Vertex AI로 이미지를 생성합니다. 실행할 때만 모델을 호출합니다."><ImageIcon size={15}/>이미지 생성</button>
           <button className="quiet" onClick={() => setVertexAudioOpen(true)} title="Vertex AI로 음성을 생성합니다. 실행할 때만 모델을 호출합니다."><AudioLines size={15}/>음성 생성</button>
           <button className="quiet" onClick={() => setVertexVideoOpen(true)} title="Vertex AI로 영상을 생성합니다. 실행할 때만 모델을 호출합니다."><Clapperboard size={15}/>영상 생성</button>
-        </HeaderMenu>
+        </HeaderMenu>}
         <input type="file" accept="video/*" hidden ref={fileRef} onChange={e => { const file = e.target.files?.[0]; if (file) void importFile(file); e.target.value = ''; }}/>
         <HeaderMenu label="더 보기" ariaLabel="추가 작업 옵션" icon={<MoreHorizontal size={18}/>}><button className="quiet" aria-pressed={editingMode} disabled={working} onClick={() => { setEditingMode(value => !value); setPreviewOpId(null); }} title="피드백 문장을 편집 명령으로 해석하고 승인하는 기능을 표시합니다.">{editingMode ? '요청 해석·승인 닫기' : '요청 해석·승인'}</button><button className="quiet" disabled={working || unsaved} onClick={() => void exportPremiere()} title="영상 없이 댓글·시간·투명 마크업을 Premiere로 전달">Premiere 연동</button></HeaderMenu>
         <button className="secondary" onClick={() => fileRef.current?.click()} disabled={working || unsaved}>{loadingFile ? <LoaderCircle size={16} className="spinning"/> : <FolderOpen size={16}/>}영상 열기</button>
@@ -570,12 +616,12 @@ export function App() {
         <button className="primary" disabled={!data.comments.length || working || unsaved} onClick={() => void exportFeedback()} title={unsaved ? '작성 중인 피드백을 먼저 저장하세요.' : '저장한 피드백 전체를 타임코드·스틸·그림과 묶습니다. 영상 파일은 포함하지 않습니다.'}><Package size={16}/>피드백 내보내기</button>
       </div>
     </header>
-    <ResizableWorkspace projectOpen={projectPanelOpen} feedbackOpen={feedbackPanelOpen}>
+    <ResizableWorkspace projectOpen={projectPanelOpen} feedbackOpen={feedbackPanelOpen} shorts={layout.shorts}>
       <aside className="version-rail" aria-label="프로젝트 패널">
         <div className="rail-collapse-heading"><button type="button" className="rail-collapse-toggle" aria-label={projectPanelOpen ? '프로젝트 패널 접기' : '프로젝트 패널 펼치기'} aria-expanded={projectPanelOpen} aria-controls="project-panel-content" title={projectPanelOpen ? '프로젝트 접기' : '프로젝트 펼치기'} onClick={() => setProjectPanelOpen(value => !value)}>{projectPanelOpen ? <PanelLeftClose size={19}/> : <PanelLeftOpen size={19}/>}</button>{projectPanelOpen ? <span>프로젝트</span> : null}</div>
         {!projectPanelOpen ? <nav className="collapsed-project-tools" aria-label="프로젝트 빠른 메뉴"><button type="button" title="버전 기록" aria-label="버전 기록 펼치기" onClick={() => setProjectPanelOpen(true)}><Layers size={18}/></button><button type="button" title="첨부 보관함" aria-label="첨부 보관함" onClick={() => setShowAssets(true)}><Package size={18}/></button><button type="button" title="휴지통" aria-label="피드백 휴지통" onClick={() => setTrashOpen(true)}><Trash2 size={18}/></button></nav> : null}
         <div id="project-panel-content" className="version-rail-content" hidden={!projectPanelOpen}><div className="project-selected"><Film size={18}/><span>{data.project.name}</span></div><div className="rail-heading version-heading"><Layers size={18}/><span>버전 기록</span></div><div className="version-list">{drafts.list.map(v => <button key={v.draftId ?? v.id} className={`version-card ${isSameVersion(v, version) ? 'active' : ''}`} onClick={() => void selectVersion(v)} disabled={busy || loadingFile}><div><strong>{versionName(v)}</strong><span>{time(v.durationFrames).split('.')[0]}</span></div><img src={v.thumbnailUrl} alt={`${versionName(v)} 미리보기`}/><small>{v.number === 1 ? '원본 보존' : v.live ? `편집 ${v.edits?.length ?? 0}개 · 렌더 없이 재생` : v.appliedOpIds ? `이번 변경 ${v.appliedOpIds.length}개` : `편집 ${v.opIds.length}개`}</small></button>)}</div><button className="rail-link" onClick={() => setShowAssets(!showAssets)}><Package size={17}/>에셋<span>{data.attachments.length || ''}</span></button><button className="rail-link" onClick={() => setTrashOpen(true)}><Trash2 size={17}/>휴지통<span>{data.deletedComments?.length || ''}</span></button><div className="rail-bottom"><ShieldCheck size={15}/><span>로컬 프로젝트</span></div></div></aside>
-      <section className="workspace-shell"><VideoWorkspace playbackRef={workspacePlaybackRef} version={version} versions={data.versions} asset={data.asset} comments={data.comments} attachments={data.attachments} reviewMarkers={data.markers} onToggleMarker={frame => void toggleMarker(frame)} onLoopMarkers={loopMarkers} selectedCommentId={selectedId} selectedRangeIndex={selectedRangeIndex} currentFrame={currentFrame} focusFrameToken={focusFrameToken} onFrameChange={frame => { setCurrentFrame(frame); if (!selectedComment) draftFrame.current = frame; }} range={reviewRange} rangeActive={rangeActive} onRangeClear={clearRange} onRangeStart={() => changeAnchorMode('range')} rangeAvailable={!selectedComment || Boolean(selectedProjectedRange)} composeLabel={draftReturnable && selectedComment ? '초안으로 돌아가기' : selectedComment || feedbackAnchorMode === 'point' ? '현재 시점에 피드백' : '선택 구간에 피드백'} onRangeChange={next => { if (!selectedComment && !draftLocked) { setRange(next); setFeedbackAnchorMode('range'); } }} drawings={selectedComment ? selectedDrawings : drawings} onDrawingsChange={next => { if (!selectedComment && !draftLocked) setDrawings(next); }} editingLocked={busy || loadingFile || composerActive || layerDraftOpen || (!selectedComment && voiceAnchorLocked)} editingLockLabel={voiceAnchorLocked ? '음성의 구간·그림 고정 · 작성창에서 녹음 저장 상태를 확인하세요' : undefined} drawingHistoryKey={`${version.id}:draft:${drawingGeneration}`} onDrawingHistoryChange={setDrawingHistoryAvailable} annotationsReadOnly={Boolean(selectedComment)} annotationFrame={selectedComment ? projection?.contextFrame ?? undefined : drawingContext.current} onSelectComment={(comment, rangeIndex, frame) => selectComment(comment, rangeIndex, true, frame)} onDrawingCreate={frame => {drawingContext.current=frame;}} onCompose={() => composeAtPlayhead()} onInsertDrawings={!editingMode || selectedComment ? undefined : () => void insertDrawings()} imageOverlay={imageOverlay} compareVersion={compare ? base : null} onToggleCompare={base ? () => setCompare(value => !value) : undefined} clips={clips} drafts={drafts} history={history}/></section>
+      <section className="workspace-shell"><VideoWorkspace shorts={layout.shorts} playbackRef={workspacePlaybackRef} version={version} versions={data.versions} asset={data.asset} comments={data.comments} attachments={data.attachments} reviewMarkers={data.markers} onToggleMarker={frame => void toggleMarker(frame)} onLoopMarkers={loopMarkers} selectedCommentId={selectedId} selectedRangeIndex={selectedRangeIndex} currentFrame={currentFrame} focusFrameToken={focusFrameToken} onFrameChange={frame => { setCurrentFrame(frame); if (!selectedComment) draftFrame.current = frame; }} range={reviewRange} rangeActive={rangeActive} onRangeClear={clearRange} onRangeStart={() => changeAnchorMode('range')} rangeAvailable={!selectedComment || Boolean(selectedProjectedRange)} composeLabel={draftReturnable && selectedComment ? '초안으로 돌아가기' : selectedComment || feedbackAnchorMode === 'point' ? '현재 시점에 피드백' : '선택 구간에 피드백'} onRangeChange={next => { if (!selectedComment && !draftLocked) { setRange(next); setFeedbackAnchorMode('range'); } }} drawings={selectedComment ? selectedDrawings : drawings} onDrawingsChange={next => { if (!selectedComment && !draftLocked) setDrawings(next); }} editingLocked={busy || loadingFile || composerActive || layerDraftOpen || (!selectedComment && voiceAnchorLocked)} editingLockLabel={voiceAnchorLocked ? '음성의 구간·그림 고정 · 작성창에서 녹음 저장 상태를 확인하세요' : undefined} drawingHistoryKey={`${version.id}:draft:${drawingGeneration}`} onDrawingHistoryChange={setDrawingHistoryAvailable} annotationsReadOnly={Boolean(selectedComment)} annotationFrame={selectedComment ? projection?.contextFrame ?? undefined : drawingContext.current} onSelectComment={(comment, rangeIndex, frame) => selectComment(comment, rangeIndex, true, frame)} onDrawingCreate={frame => {drawingContext.current=frame;}} onCompose={() => composeAtPlayhead()} onInsertDrawings={!editingMode || selectedComment ? undefined : () => void insertDrawings()} imageOverlay={imageOverlay} compareVersion={compare ? base : null} onToggleCompare={base ? () => setCompare(value => !value) : undefined} clips={clips} drafts={drafts} history={history}/></section>
       <aside className="request-rail" aria-label="댓글 패널">
         {!feedbackPanelOpen ? <div className="request-rail-tools"><button ref={feedbackExpandRef} type="button" className="rail-collapse-toggle feedback-panel-toggle" aria-label="댓글 패널 펼치기" aria-expanded={false} aria-controls="feedback-panel-content" disabled={composerActive || layerDraftOpen} title="댓글 패널 펼치기" onClick={toggleFeedbackPanel}><PanelRightOpen size={18}/></button></div> : null}
         <div id="feedback-panel-content" className="request-rail-content" hidden={!feedbackPanelOpen}>
@@ -583,7 +629,7 @@ export function App() {
         {showsEdits ? <EditList heading={heading} headerActions={feedbackHeaderActions} drafts={drafts} disabled={working} feedbackNumber={feedbackNumber} onOpen={openEdit} onOpenFeedback={openFeedback}/> : null}
         <RequestPanel hidden={showsEdits} heading={heading} headerActions={feedbackHeaderActions} keyboardEnabled={feedbackPanelOpen && !showsEdits} editingMode={editingMode} revealToken={feedbackRevealToken} comments={data.comments} versions={data.versions} currentVersion={version} onSelectAuthored={selectAuthored} onDraftChange={setSupplementDraft} ops={data.ops} selectedId={selectedId} busy={working} onSelect={selectComment} onOp={onOp} onInterpret={onInterpret} onPrepareContextBundle={onPrepareContextBundle} onSupplement={onSupplement} onEditComment={onEditComment} onDeleteComment={onDeleteComment} attachments={data.attachments} previewOpId={previewOpId} onPreviewOverlay={previewOverlay} onTranscribe={data.capabilities.transcription ? onTranscribe : undefined} transcribingId={transcribingId}/>
         {selectedComment && !showsEdits ? <details className="saved-context-details" key={selectedComment.id}><summary>선택한 댓글 · 구간·마크업 재사용</summary><SavedRequestContext comment={selectedComment} projection={projection} drawingGroups={savedDrawingGroups} deletedDrawingCount={drawingProjections.filter(item => item.status === 'deleted').length} unavailableDrawingCount={drawingProjections.filter(item => item.status === 'unavailable').length} versionLabel={versionName(version)} selectedRangeIndex={selectedRangeIndex} hasDraft={draftPending} hasDrawingHistory={drawingHistoryAvailable} busy={busy || loadingFile || composerActive || layerDraftOpen} onRangeSelect={index => selectComment(selectedComment, index, true)} onCompose={composeFromSaved}/></details> : null}
-        <Composer onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
+        <Composer onQuickFeedback={supplementDraft || draftReturnable ? undefined : onQuickFeedback} onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || savingFeedback || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
         {editingMode ? <div className="interpreter-note"><Info size={14}/><span>{data.capabilities.interpreterLabel}</span></div> : lastSaved ? <div className="interpreter-note last-saved-note" role="status"><Check size={14}/><span><strong>{time(lastSaved.frameIn)}{lastSaved.frameOut - lastSaved.frameIn > 1 ? `–${time(lastSaved.frameOut)}` : ''}</strong>에 {lastSaved.kind === 'note' ? '메모' : '피드백'} 남김</span></div> : null}</div></aside>
     </ResizableWorkspace>
     <footer className="status-bar"><div><ShieldCheck size={17}/>원본 보존<button className="quiet shortcut-trigger" title="단축키 (?)" onClick={() => setShortcutsOpen(true)}><Keyboard size={15}/>단축키</button></div><div className="status-shortcuts" aria-label="주요 단축키"><span><kbd>Space</kbd> 재생</span><span><kbd>J</kbd><kbd>L</kbd> 5초</span><span><kbd>←</kbd><kbd>→</kbd> 1프레임 <small>(Shift 1초)</small></span><span><kbd>I</kbd><kbd>O</kbd> 구간</span><span><kbd>↑</kbd><kbd>↓</kbd> 피드백 이동</span><span><kbd>C</kbd> 피드백 쓰기</span><span><kbd>Enter</kbd> 저장</span></div><div><span className="status-media">{data.asset.width} × {data.asset.height} · 30 fps</span><span>피드백·메모 {data.comments.length}개</span>{editingMode ? <span>승인 {approved.length}개</span> : <span>로컬 자료 준비</span>}</div></footer>
@@ -591,7 +637,7 @@ export function App() {
     <FeedbackTrashDialog open={trashOpen} comments={data.deletedComments ?? []} busy={busy || loadingFile} onClose={() => setTrashOpen(false)} onRestore={onRestoreComment}/>
     <FeedbackExportDialog open={exportOpen} busy={busy && exportInFlight.current} result={exportResult} error={exportError} onClose={() => { if (!exportInFlight.current) setExportOpen(false); }} onRetry={() => void exportFeedback()}/>
     {vertexDialogs}
-    <Deferred when={planOpen}><PlanDialog open={planOpen} state={data} version={version} pasted={pastedPlan} blocked={drafts.blocked} onClose={closePlan} onOpenPlan={openPlan}/></Deferred>
+    <Deferred when={planOpen}><PlanDialog key={data.asset.id} open={planOpen} state={data} version={version} selectedId={selectedId} shorts={layout.shorts} pasted={pastedPlan} blocked={drafts.blocked} onClose={closePlan} onOpenPlan={openPlan}/></Deferred>
     <Deferred when={premiereOpen}><PremiereExportDialog open={premiereOpen} busy={busy && premiereInFlight.current} result={premiereResult} error={premiereError} onClose={() => { if (!premiereInFlight.current) setPremiereOpen(false); }} onRetry={() => void exportPremiere()}/></Deferred>
     {error ? <div className="feedback error" role="alert"><CircleAlert size={17} aria-hidden="true"/><span>{error}</span><button className="quiet" onClick={() => void load().then(() => setError('')).catch(e => setError((e as Error).message))}>다시 연결</button><button onClick={() => setError('')} aria-label="오류 메시지 닫기"><X size={16}/></button></div> : null}
     {importProgress ? <ImportProgress className="app-import-progress" state={importProgress} onCancel={importProgress.stage === 'finishing' ? undefined : cancelImport}/> : null}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectComment, mapFrameBetweenVersions } from '../packages/core/comment-projection.mjs';
+import { createCommentProjector, projectComment, mapFrameBetweenVersions } from '../packages/core/comment-projection.mjs';
 
 const segment = (sourceIn, sourceOut, outputIn, outputOut, speed = 1) => ({ sourceIn, sourceOut, outputIn, outputOut, speed, volume: 1 });
 const version = (id, durationFrames, timelineMap, assetId = 'asset') => ({ id, assetId, durationFrames, timelineMap });
@@ -9,6 +9,21 @@ const request = (frameIn, frameOut, contextFrame = frameIn, extra = {}) => ({ ve
 const cutVersion = () => version('cut', 1500, [segment(0, 300, 0, 300), segment(600, 1800, 300, 1500)]);
 const speedVersion = () => version('speed', 1710, [segment(0, 360, 0, 360), segment(360, 540, 360, 450, 2), segment(540, 1800, 450, 1710)]);
 const freeze = value => { if (value && typeof value === 'object') { for (const child of Object.values(value)) freeze(child); Object.freeze(value); } return value; };
+
+test('immutable comment projections reuse only an unchanged comment on the same version', () => {
+  const from = freeze(original()), to = freeze(cutVersion()), comment = freeze(request(250, 720, 450, {
+    sourceRanges: [{ frameIn: 650, frameOut: 720 }, { frameIn: 250, frameOut: 655 }],
+  }));
+  const project = createCommentProjector([from, to], to);
+  assert.equal(project(comment), project(comment));
+  assert.deepEqual(project(comment), projectComment(comment, from, to));
+  assert.equal(project(comment).contextStatus, 'deleted');
+  assert.equal(project(comment).ranges.length, 2);
+  assert.equal(project({ ...comment, contextFrame: 600 }).contextFrame, 300);
+  assert.equal(project({ ...comment, versionId: 'missing' }).status, 'unavailable');
+  assert.equal(createCommentProjector([from], from)(comment).contextFrame, 450);
+  assert.equal(createCommentProjector([from], { ...to, timelineMap: [] })(comment).status, 'unavailable');
+});
 
 test('the 60→57 second acceptance marker at original 24s projects to output 21s', () => {
   const from = freeze(original()), to = freeze(speedVersion()), comment = freeze(request(720, 750)), before = JSON.stringify({ from, to, comment });

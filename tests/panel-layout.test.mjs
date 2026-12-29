@@ -8,6 +8,31 @@ import {
 const bothOpen = Object.freeze({ project: true, feedback: true });
 const maximum = Object.freeze({ project: 320, feedback: 640 });
 
+test('shorts reserves a portrait viewer and a full-width timeline even when comments are collapsed', () => {
+  const open = { project: false, feedback: true, shortsHeight: 698 };
+  const actual = resolvePanelWidths(PANEL_DEFAULTS, 1280, open);
+  assert.deepEqual(actual, { project: 56, viewer: 413, feedback: 811 });
+  assert.deepEqual(resolvePanelWidths(PANEL_DEFAULTS, 1280, { ...open, feedback: false }), actual);
+  assert.ok(resolvePanelWidths(PANEL_DEFAULTS, 1440, { ...open, shortsHeight: 798 }).viewer > actual.viewer);
+  const narrow = resolvePanelWidths(maximum, 901, { ...open, project: true });
+  assert.equal(narrow.project + narrow.feedback + narrow.viewer, 901);
+  assert.equal(narrow.viewer, 250);
+});
+
+test('shorts resize preserves regular preferences, clamps to the available space and can be restored', () => {
+  const open = { ...bothOpen, shortsHeight: 800 };
+  const before = resolvePanelWidths(maximum, 1440, open);
+  const changed = resizePanelWidth('feedback', maximum, -40, 1440, open);
+  assert.deepEqual(changed, { ...maximum, viewer: before.viewer - 40 });
+  assert.deepEqual(decodePanelWidths(JSON.stringify(changed)), changed);
+  assert.equal(resolvePanelWidths(changed, 1440, bothOpen).feedback, maximum.feedback);
+  assert.equal(resizePanelWidth('feedback', changed, 5000, 1440, open).viewer, 540);
+  assert.equal(resizePanelWidth('feedback', changed, -5000, 1440, open).viewer, 250);
+  for (const viewer of [null, -8, NaN, Infinity, '400', 249]) {
+    assert.deepEqual(sanitizePanelWidths({ ...maximum, viewer }), maximum);
+  }
+});
+
 test('saved panel widths accept only finite numbers and sanitize each panel independently', () => {
   for (const value of [null, undefined, '', 180, [], [180, 380]]) {
     assert.deepEqual(sanitizePanelWidths(value), { project: 180, feedback: 380 });

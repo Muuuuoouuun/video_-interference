@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile, access, stat, rename } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile, access, stat } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
@@ -7,9 +7,15 @@ import { CAPTION_FONT, CAPTION_REGION, captionLayout, captionSvg } from '../../p
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
 import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
 import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
-import { checkCancellation, ffmpegPath, ffprobePath, probe, resolveMediaBinary, run, shutdownMediaProcesses } from './media-process.mjs';
-import { MOVIE_ENCODER, MOVIE_SOUND, writeMovie } from './movie.mjs';
+import { checkCancellation, checkLength, ffmpegPath, ffprobePath, probe, resolveMediaBinary, run, shutdownMediaProcesses } from './media-process.mjs';
+import { compileTimeline } from './timeline.mjs';
+import { pictureInput, writeMovie } from './movie.mjs';
+import { certifyReview, REVIEW_GOP } from './review-stream.mjs';
+import { AAC, NVENC, X264, videoEncoder, withFallback } from './encoding.mjs';
+import { cachedRead, identity, publish } from './media-cache.mjs';
+import { mapLimit, mediaConcurrency } from './parallel.mjs';
 
+export { SEGMENT_LIMIT, compileTimeline } from './timeline.mjs';
 export { ffmpegPath, ffprobePath, mapToOutput, mapToSource, probe, resolveMediaBinary, run, shutdownMediaProcesses };
 export const FPS = 30;
 
@@ -38,7 +44,7 @@ const alignedAudio = offset => `asetpts=PTS-STARTPTS+(${offset})/TB,aformat=samp
  * Normalizes a source into the 30fps review proxy. With `sceneScoresPath`, the same decode also writes per-frame
  * scene scores so the version overview never needs a second full decode of this proxy.
  */
-export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScoresPath, onProgress, signal } = {}) {
+export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScoresPath, onProgress, onReview, signal } = {}) {
   const info = await probe(sourcePath, { signal });
   const video = info.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
   if (!video || !video.width || !video.height) throw new Error('재생 가능한 영상 파일이 필요합니다.');
@@ -48,60 +54,49 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
   if (video.width > 8192 || video.height > 8192) throw new Error('8K 이하 영상만 지원합니다.');
   const hasAudio = info.streams.some(stream => stream.codec_type === 'audio');
   const audioOffsetSeconds = audioOffsetFromInfo(info);
-  const normalize = "setpts=PTS-STARTPTS,fps=30,scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
-  const args = ['-y', '-hide_banner', '-loglevel', 'error', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), '-i', sourcePath, ...(sceneScoresPath ? ['-filter_complex', `[0:v:0]${normalize},split=2[proxy][scenes];[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`, '-map', '[proxy]'] : ['-map', '0:v:0', '-vf', normalize]), '-map', '0:a:0?', '-c:v', 'libx264', '-preset', proxyPreset, '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart'];
-  if (hasAudio) args.push('-af', `${alignedAudio(audioOffsetSeconds)},apad`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-shortest');
+  // Apply the same Full HD budget after autorotation. A vertical 1080×1920
+  // short retains its full resolution when a new project is imported.
+  const normalize = "setpts=PTS-STARTPTS,fps=30,scale=w='min(if(gt(ih,iw),1080,1920),iw)':h='min(if(gt(ih,iw),1920,1080),ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
+  const scale = Math.min(1, 1920 / Math.max(video.width, video.height), 1080 / Math.min(video.width, video.height));
+  const size = { width: video.width * scale, height: video.height * scale };
+  const input = ['-y', '-hide_banner', '-loglevel', 'error', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), '-i', sourcePath];
+  const picture = sceneScoresPath
+    ? ['-filter_complex_threads', '4', '-filter_complex', `[0:v:0]${normalize},split=2[proxy][scenes];[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`, '-map', '[proxy]']
+    : ['-map', '0:v:0', '-vf', normalize];
+  const audio = hasAudio ? ['-af', `${alignedAudio(audioOffsetSeconds)},apad`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-shortest'] : [];
+  const cpu = ['-c:v', 'libx264', '-preset', proxyPreset, '-crf', '20', '-pix_fmt', 'yuv420p'];
+  const preferred = !process.env.VI_PROXY_PRESET && videoEncoder(size) === NVENC ? NVENC : cpu;
   // Trust the decoder's actual end of video, not the container's reported
   // duration: some MOV/FFmpeg combinations report only the last frame PTS,
   // which is one frame short and would truncate that frame with `-t`.
   // With audio, `-shortest` above stops the padded track at video EOF.
   // Keep a fixed hard ceiling even if input metadata understates its length.
-  args.push('-t', '600', previewPath);
-  // The scene-score output shares the proxy's decode and ceiling so both cover the same frames.
-  if (sceneScoresPath) args.push('-map', '[scored]', '-t', '600', '-f', 'null', '-');
-  await run(ffmpegPath, args, { onProgress, durationSeconds: duration, signal });
-  const normalized = await probe(previewPath, { signal });
+  const scores = sceneScoresPath ? ['-map', '[scored]', '-t', '600', '-f', 'null', '-'] : [];
+  const chosen = await withFallback(preferred, cpu, signal, async encoder => {
+    await run(ffmpegPath, [
+      ...input, ...picture, '-map', '0:a:0?', ...encoder, '-g', String(REVIEW_GOP), '-movflags', '+faststart',
+      ...audio, '-t', '600', previewPath, ...scores,
+    ], { onProgress, durationSeconds: duration, signal });
+    return encoder;
+  });
+  const [normalized] = await Promise.all([
+    probe(previewPath, { signal }),
+    thumbnail(previewPath, thumbnailPath, duration, signal),
+    // Only warm the optional export path for a compatible accelerated review.
+    // An unusual source must still open even if it can't be indexed for edits.
+    chosen === NVENC && onReview ? pictureInput(sourcePath, signal).catch(() => checkCancellation(signal)) : null,
+  ]);
   const canonical = normalized.streams.find(stream => stream.codec_type === 'video');
   const durationFrames = Number(canonical.nb_frames) || Math.round(Number(canonical.duration) * FPS);
-  await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(2, duration / 3)), '-i', previewPath, '-frames:v', '1', '-vf', 'scale=640:-2', thumbnailPath], { signal });
+  if (chosen === NVENC && onReview) onReview(await certifyReview(sourcePath, previewPath, canonical, signal));
   return { durationFrames, fps: FPS, width: canonical.width, height: canonical.height, hasAudio, audioOffsetSeconds, originalFps: video.avg_frame_rate || video.r_frame_rate };
 }
 
-/** What still fits into the arguments of one FFmpeg run. Ten minutes of talk with every pause cut out need about 100. */
-export const SEGMENT_LIMIT = 300;
-
-export function compileTimeline(durationFrames, ops) {
-  if (!Number.isInteger(durationFrames) || durationFrames < 1) throw new Error('원본 길이가 유효하지 않습니다.');
-  const executable = ops.filter(op => op.type !== 'note');
-  for (const op of executable) {
-    if (!Array.isArray(op.sourceRanges) || !op.sourceRanges.length || op.sourceRanges.some(range => !Number.isInteger(range.frameIn) || !Number.isInteger(range.frameOut) || range.frameIn < 0 || range.frameOut <= range.frameIn || range.frameOut > durationFrames)) throw new Error('편집 구간이 원본 범위를 벗어났습니다.');
-  }
-  const temporal = executable.filter(op => ['cut', 'trim', 'speed', 'audio'].includes(op.type));
-  const boundaries = new Set([0, durationFrames]);
-  for (const op of temporal) for (const range of op.sourceRanges) { boundaries.add(range.frameIn); boundaries.add(range.frameOut); }
-  const points = [...boundaries].sort((a, b) => a - b);
-  const map = [];
-  let idealOutput = 0, output = 0;
-  const covers = (op, start, end) => op.sourceRanges.some(range => range.frameIn <= start && range.frameOut >= end);
-  for (let i = 0; i < points.length - 1; i++) {
-    const sourceIn = points[i], sourceOut = points[i + 1];
-    if (sourceIn < 0 || sourceOut > durationFrames || sourceOut <= sourceIn) throw new Error('편집 구간이 원본 범위를 벗어났습니다.');
-    if (temporal.some(op => op.type === 'cut' && covers(op, sourceIn, sourceOut))) continue;
-    if (temporal.some(op => op.type === 'trim' && !covers(op, sourceIn, sourceOut))) continue;
-    let speed = 1, volume = 1;
-    for (const op of temporal) if (covers(op, sourceIn, sourceOut)) {
-      if (op.type === 'speed') speed = op.params.factor;
-      if (op.type === 'audio') volume = op.params.volume;
-    }
-    if (!Number.isFinite(speed) || speed < 0.25 || speed > 4) throw new Error('배속은 원본 기준 0.25~4배 사이로 지정해 주세요.');
-    if (!Number.isFinite(volume) || volume < 0 || volume > 2) throw new Error('음량은 0~200% 사이로 지정해 주세요.');
-    idealOutput += (sourceOut - sourceIn) / speed;
-    const outputOut = Math.max(output + 1, Math.round(idealOutput));
-    map.push({ sourceIn, sourceOut, outputIn: output, outputOut, speed, volume }); output = outputOut;
-  }
-  if (!map.length || output < 1) throw new Error('모든 영상을 삭제할 수는 없습니다. 남길 구간을 지정해 주세요.');
-  if (map.length > SEGMENT_LIMIT) throw new Error(`한 영상은 최대 ${SEGMENT_LIMIT}개의 편집 구간을 지원합니다.`);
-  return map;
+function thumbnail(path, output, duration, signal) {
+  return run(ffmpegPath, [
+    '-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(2, duration / 3)),
+    '-i', path, '-frames:v', '1', '-vf', 'scale=640:-2', output,
+  ], { signal });
 }
 
 function tempoChain(factor) {
@@ -133,7 +128,7 @@ const validColor = color => /^#[a-f\d]{6}$/i.test(color || '') ? color : '#DFFF0
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const exists = async path => { try { await access(path); return true; } catch { return false; } };
 
-export async function createGraphic(asset, op, directory, files = {}) {
+export async function createGraphic(asset, op, directory, files = {}, signal) {
   const sharp = (await import('sharp')).default;
   await mkdir(directory, { recursive: true });
   const isDrawing = op.type === 'overlay' && op.params.kind === 'drawing', isText = !['drawing', 'image', 'box'].includes(op.params.kind);
@@ -150,20 +145,21 @@ export async function createGraphic(asset, op, directory, files = {}) {
   if (isDrawing) assertStaticDrawingFrames(params.drawings);
   if (params.drawings) params.drawings = params.drawings.map(({ id, frame, ...geometry }) => geometry);
   const key = digest({ renderer: 'graphics-v4', width: asset.width, height: asset.height, type: op.type, region: isDrawing ? null : region, params, imageMetadata });
-  const graphicPath = join(directory, `${key}.png`), tempPath = `${graphicPath}.${randomUUID()}.tmp`;
+  const graphicPath = join(directory, `${key}.png`);
   const placement = { path: graphicPath, x: isDrawing ? 0 : caption?.x ?? Math.round(region.x * asset.width), y: isDrawing ? 0 : caption?.y ?? Math.round(region.y * asset.height), key };
   if (await exists(graphicPath)) return { ...placement, cacheHit: true };
+  let raster;
   if (op.type === 'overlay' && op.params.kind === 'image') {
-    await sharp(imageMetadata.path).resize(width, height, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toFile(tempPath);
+    raster = sharp(imageMetadata.path).resize(width, height, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } });
   } else if (isDrawing) {
     if (!Array.isArray(op.params.drawings) || !op.params.drawings.length) throw new Error('영상에 넣을 드로잉이 필요합니다.');
-    await sharp(Buffer.from(drawingsSvg(asset.width, asset.height, op.params.drawings))).png().toFile(tempPath);
+    raster = sharp(Buffer.from(drawingsSvg(asset.width, asset.height, op.params.drawings)));
   } else {
     const svg = caption ? captionSvg(caption, { color: op.params.color, look: op.params.look })
       : `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect x="3" y="3" width="${width - 6}" height="${height - 6}" rx="10" fill="none" stroke="${validColor(op.params.color)}" stroke-width="6"/></svg>`;
-    await sharp(Buffer.from(svg)).png().toFile(tempPath);
+    raster = sharp(Buffer.from(svg));
   }
-  await rename(tempPath, graphicPath);
+  await publish(graphicPath, signal, temp => raster.png().toFile(temp));
   return { ...placement, cacheHit: false };
 }
 
@@ -173,17 +169,53 @@ export async function warmGraphics() {
   await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><text x="4" y="20" font-family="${CAPTION_FONT}" font-size="14">가a</text></svg>`)).png().toBuffer();
 }
 
-async function batchGraphic(asset, group, directory) {
+async function batchGraphic(asset, group, directory, signal) {
   if (group.items.length === 1) return { ...group.items[0], ranges: group.ranges, batchCacheHit: false };
   const sharp = (await import('sharp')).default;
   const key = digest({ renderer: 'batch-v1', width: asset.width, height: asset.height, graphics: group.items.map(graphic => ({ key: graphic.key, x: graphic.x, y: graphic.y })) });
   const path = join(directory, `${key}.png`);
   const result = { path, key, x: 0, y: 0, ranges: group.ranges };
   if (await exists(path)) return { ...result, batchCacheHit: true };
-  const tempPath = `${path}.${randomUUID()}.tmp`;
-  await sharp({ create: { width: asset.width, height: asset.height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(group.items.map(graphic => ({ input: graphic.path, left: graphic.x, top: graphic.y }))).png().toFile(tempPath);
-  await rename(tempPath, path);
+  const raster = sharp({ create: { width: asset.width, height: asset.height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).composite(group.items.map(graphic => ({ input: graphic.path, left: graphic.x, top: graphic.y })));
+  await publish(path, signal, temp => raster.png().toFile(temp));
   return { ...result, batchCacheHit: false };
+}
+
+async function resolveOffset(asset, sourcePath, signal) {
+  if (!asset.hasAudio) return 0;
+  if (Number.isFinite(asset.audioOffsetSeconds)) return asset.audioOffsetSeconds;
+  const stamp = await identity(sourcePath);
+  return cachedRead(`offset:${stamp}`, async () => audioOffsetFromInfo(await probe(sourcePath, { signal })));
+}
+
+async function prepareGraphics({ asset, ops, graphicCacheDirectory, files, timelineMap, signal }) {
+  const started = Date.now(), layers = [], groups = [];
+  for (const op of ops) {
+    if (op.type !== 'subtitle' && op.type !== 'overlay') continue;
+    const ranges = mapToOutput(timelineMap, op.sourceRanges);
+    if (ranges.length) layers.push({ op, ranges });
+  }
+  const pending = new Map();
+  const rasters = await mapLimit(layers, mediaConcurrency(3), ({ op }, _, taskSignal) => {
+    // The same caption repeated at different times needs just one raster.
+    const key = JSON.stringify([op.type, op.region, op.params]);
+    if (!pending.has(key)) pending.set(key, createGraphic(asset, op, graphicCacheDirectory, files, taskSignal));
+    return pending.get(key);
+  }, signal);
+  // Only consecutive equal-timing layers can be combined without changing overlap order.
+  for (const [index, { ranges }] of layers.entries()) {
+    const timing = JSON.stringify(ranges), previous = groups.at(-1);
+    if (previous?.timing === timing) previous.items.push(rasters[index]);
+    else groups.push({ timing, ranges, items: [rasters[index]] });
+  }
+  const graphics = await mapLimit(groups, mediaConcurrency(2), (group, _, taskSignal) => batchGraphic(asset, group, graphicCacheDirectory, taskSignal), signal);
+  const diagnostics = {
+    timelineSegments: timelineMap.length, graphicOps: rasters.length, graphicInputs: graphics.length,
+    rasterCacheHits: rasters.filter(graphic => graphic.cacheHit).length,
+    batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length,
+    graphicPrepareMs: Date.now() - started,
+  };
+  return { graphics, diagnostics };
 }
 
 /**
@@ -197,53 +229,38 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   const timelineMap = compileTimeline(asset.durationFrames, ops);
   // Inserted videos make the combined export longer than the version itself.
   const sequence = clipSequence(timelineMap.at(-1).outputOut, clips), durationFrames = sequence.frames;
-  const audioOffsetSeconds = !asset.hasAudio ? 0 : Number.isFinite(asset.audioOffsetSeconds) ? asset.audioOffsetSeconds : audioOffsetFromInfo(await probe(sourcePath, { signal }));
+  const [audioOffsetSeconds, { graphics, diagnostics }] = await Promise.all([
+    resolveOffset(asset, sourcePath, signal), prepareGraphics({ asset, ops, graphicCacheDirectory, files, timelineMap, signal }),
+  ]);
   checkCancellation(signal);
-  const graphicStart = Date.now(), groups = [];
-  let graphicOps = 0, rasterCacheHits = 0;
-  for (const op of ops.filter(op => ['subtitle', 'overlay'].includes(op.type))) {
-    checkCancellation(signal);
-    const ranges = mapToOutput(timelineMap, op.sourceRanges);
-    if (!ranges.length) continue;
-    const graphic = await createGraphic(asset, op, graphicCacheDirectory, files);
-    graphicOps++; if (graphic.cacheHit) rasterCacheHits++;
-    const timing = JSON.stringify(ranges), previous = groups.at(-1);
-    // Only consecutive equal-timing layers can be combined without changing overlap order.
-    if (previous?.timing === timing) previous.items.push(graphic);
-    else groups.push({ timing, ranges, items: [graphic] });
-  }
-  const graphics = [];
-  for (const group of groups) {
-    checkCancellation(signal);
-    graphics.push(await batchGraphic(asset, group, graphicCacheDirectory));
-  }
-  const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
   const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
   let written = null;
   if (!sceneScoresPath) {
-    const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
-    const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
-    try { written = await writeMovie({ ...plan, sound, directory: partsDirectory, mostAtOnce: partsAtOnce }); if (written) await checkLength(plan); }
+    const input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
+    const sound = { input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
+    try { written = await writeMovie({ ...plan, sound, file: files[asset.id], directory: partsDirectory, mostAtOnce: partsAtOnce }); }
     catch (error) {
       checkCancellation(signal);
       process.stderr.write(`나눠 만들기를 건너뛰고 한 번에 만듭니다: ${error.message}\n`); written = null;
     }
   }
-  if (!written) { await writeAtOnce(plan); await checkLength(plan); }
+  if (!written) {
+    await withFallback(videoEncoder(asset), X264, signal, async encoder => {
+      await writeAtOnce(plan, encoder);
+      await checkLength(plan);
+      diagnostics.videoEncoder = encoder[1];
+      diagnostics.audioEncoder = 'aac';
+    });
+  }
   Object.assign(diagnostics, written ?? {}, { renderMs: Date.now() - renderStart });
-  if (thumbnailPath) await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(2, durationFrames / FPS / 3)), '-i', outputPath, '-frames:v', '1', '-vf', 'scale=640:-2', thumbnailPath], { signal });
+  if (thumbnailPath) await thumbnail(outputPath, thumbnailPath, durationFrames / FPS, signal);
   checkCancellation(signal);
   await writeFile(join(workingDirectory, 'render-diagnostics.json'), JSON.stringify(diagnostics, null, 2));
   return { timelineMap, durationFrames, diagnostics };
 }
 
-async function checkLength({ outputPath, durationFrames, signal }) {
-  const video = (await probe(outputPath, { signal })).streams.find(stream => stream.codec_type === 'video');
-  if (Number(video?.nb_frames) !== durationFrames) throw new Error(`출력 프레임 검증 실패: 예상 ${durationFrames}, 실제 ${video?.nb_frames}`);
-}
-
 /** The whole video in one FFmpeg run, read from the start of the original. */
-async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }) {
+async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, encoder) {
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
   let audioInput = 0, nextInput = 1;
   if (!asset.hasAudio) { args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); audioInput = 1; nextInput = 2; }
@@ -279,7 +296,7 @@ async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationF
   await writeFile(filterPath, filter.join(';\n'));
   // Scene scores ride on the same render decode; they only feed the estimated overview cuts.
   if (sceneScoresPath) { filter.push(`[${label}]split=2[rendered][scenes]`, `[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`); label = 'rendered'; }
-  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), ...MOVIE_ENCODER, ...MOVIE_SOUND, '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
+  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), ...encoder, ...AAC, '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
   if (sceneScoresPath) args.push('-map', '[scored]', '-t', String(durationFrames / FPS), '-f', 'null', '-');
   await run(ffmpegPath, args, { durationSeconds: durationFrames / FPS, onProgress, signal });
 }

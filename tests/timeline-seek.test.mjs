@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { seekFrameAtPointer, timelineSeekKey } from '../packages/core/timeline-seek.mjs';
+import { FOCUS_FRAMES, focusWindowStart, seekFrameAtPointer, timelineSeekKey } from '../packages/core/timeline-seek.mjs';
+
+test('five-second focus keeps scrubbing stable, follows jumps and clamps near both ends', () => {
+  assert.equal(focusWindowStart(12, 32), 0);
+  assert.equal(focusWindowStart(0, 18_000), 0);
+  assert.equal(focusWindowStart(17_999, 18_000), 18_000 - FOCUS_FRAMES);
+  const start = focusWindowStart(900, 1800);
+  assert.equal(start, 825);
+  for (let i = 0; i < FOCUS_FRAMES; i++) assert.equal(focusWindowStart(start + i, 1800, start), start);
+  assert.equal(focusWindowStart(975, 1800, start), 900);
+  assert.equal(focusWindowStart(400, 1800, start), 325);
+  assert.equal(focusWindowStart(900, 930, start), 780);
+  assert.equal(focusWindowStart(915, 1800, 812.5), 812.5);
+});
 
 test('pointer seeking uses the timeline offset and clamps outside both edges to playable frames', () => {
   assert.equal(seekFrameAtPointer(100, 100, 600, 900), 0);

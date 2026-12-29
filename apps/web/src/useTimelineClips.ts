@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, ClipMedia, ClipRender, TimelineClip, Version } from '../../../packages/core/types';
-import { CLIP_LIMIT, clipSequence, clipSignature, createClipPlacement, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
+import { CLIP_LIMIT, clipAddition, clipSequence, clipSignature, createClipPlacement, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipMode, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
 import { anchorInSequence, anchorToSequence, insertPlace } from '../../../packages/core/clip-sequence.mjs';
 import { api, isAbortError, upload } from './api';
+import { previewFile, type ClipPreview } from './clipPreview';
 import { time } from './format';
 import type { EditHistory } from './useDrafts';
 
 const HISTORY_LIMIT = 50;
-/** Adding at the very end would leave nothing to see or hear, so the clip starts at the beginning instead. */
-const MIN_ROOM_FRAMES = 15;
 let sequence = 0;
 const newId = () => `clip_${Date.now().toString(36)}_${(sequence++).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
@@ -28,12 +27,15 @@ export interface ClipWorkspace {
   media: ClipMedia[];
   selectedId: string | null;
   uploading: ClipUpload | null;
+  preview: ClipPreview | null;
   render: ClipRender | null;
+  startingRender: boolean;
   /** The combined file no longer matches the clips on screen. */
   renderStale: boolean;
   onSelect: (id: string | null) => void;
-  /** With `insert`, videos open the timeline there and push the rest back; sound is always laid over. */
-  onAddFiles: (files: File[], position: number, insert?: boolean) => void;
+  onAddFiles: (files: File[], position: number, mode?: ClipMode, limit?: number) => void;
+  onAddEffect: (file: File, position: number, cue: (clipId: string) => void) => void;
+  onPlaceMedia: (id: string, position: number, mode: ClipMode, limit?: number) => void;
   onCancelUpload: () => void;
   onChange: (id: string, patch: ClipPatch, beside?: ClipChange['beside']) => void;
   /** Switches a video between lying over the scenes and standing between them. */
@@ -64,16 +66,21 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   const [uploaded, setUploaded] = useState<ClipMedia[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [uploading, setUploading] = useState<ClipUpload | null>(null);
+  const [preview, setPreview] = useState<ClipPreview | null>(null);
+  const imported = useRef(new WeakMap<File, ClipMedia>());
   const [render, setRender] = useState<ClipRender | null>(null);
+  const [startingRender, setStartingRender] = useState(false);
   const [history, setHistory] = useState<{ undo: number | null; redo: number | null; changedAt: number }>({ undo: null, redo: null, changedAt: 0 });
   const current = useRef(items), revision = useRef(-1), projectId = useRef<string | null>(null);
-  const unsaved = useRef<TimelineClip[] | null>(null), saving = useRef<Promise<void> | null>(null);
+  const unsaved = useRef<TimelineClip[] | null>(null), saving = useRef<Promise<boolean> | null>(null);
   const undoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]), redoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]);
   const uploadAbort = useRef<AbortController | null>(null);
 
   const media = useMemo(() => {
-    const known = data?.clipMedia ?? [], ids = new Set(known.map(item => item.id));
-    return [...known, ...uploaded.filter(item => !ids.has(item.id))];
+    const known = data?.clipMedia ?? [];
+    // A repeated upload can return an existing media ID. Keep recency and one row per ID.
+    const recent = new Set(uploaded.map(item => item.id));
+    return [...known.filter(item => !recent.has(item.id)), ...uploaded];
   }, [data?.clipMedia, uploaded]);
   const latest = useRef({ data, version, media, reload, onError, onNotice });
   latest.current = { data, version, media, reload, onError, onNotice };
@@ -87,15 +94,17 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     if (projectId.current !== data.project.id) {
       projectId.current = data.project.id; revision.current = -1; unsaved.current = null; saving.current = null;
       undoStack.current = []; redoStack.current = []; countHistory();
-      uploadAbort.current?.abort(); setUploaded([]); setSelectedId(null);
+      uploadAbort.current?.abort(); uploadAbort.current = null;
+      imported.current = new WeakMap(); setPreview(null); setUploading(null); setUploaded([]); setSelectedId(null);
     }
     if (saving.current || unsaved.current || data.clipRevision <= revision.current) return;
     if (revision.current >= 0) { undoStack.current = []; redoStack.current = []; countHistory(); }
     revision.current = data.clipRevision; show(data.clips);
   }, [data, show]);
+  useEffect(() => () => uploadAbort.current?.abort(), []);
   useEffect(() => { setRender(data?.clipRender ?? null); }, [data?.clipRender]);
 
-  const flush = useCallback((): Promise<void> => {
+  const flush = useCallback((): Promise<boolean> => {
     if (saving.current) return saving.current;
     const project = projectId.current;
     const save = async () => {
@@ -103,19 +112,21 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
         while (unsaved.current) {
           const clips = unsaved.current; unsaved.current = null;
           const saved = await api<{ clipRevision: number }>('/api/clips', 'PUT', { clips, revision: revision.current });
-          if (projectId.current !== project) return;
+          if (projectId.current !== project) return false;
           revision.current = saved.clipRevision;
         }
+        return true;
       } catch (error) {
-        if (projectId.current !== project) return;
+        if (projectId.current !== project) return false;
         // The saved list on the server becomes the truth again, including edits made in another window.
         unsaved.current = null; revision.current = -1; saving.current = null;
         undoStack.current = []; redoStack.current = []; countHistory();
         latest.current.onError(`얹은 클립을 저장하지 못했습니다. ${(error as Error).message}`);
         await latest.current.reload().catch(() => {});
+        return false;
       }
     };
-    const task: Promise<void> = save().finally(() => {
+    const task = save().finally(() => {
       if (saving.current === task) saving.current = null;
       if (unsaved.current && !saving.current) void flush();
     });
@@ -147,47 +158,76 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   }, []);
   const checkRoom = () => { if (current.current.length >= CLIP_LIMIT) throw new Error(`클립은 최대 ${CLIP_LIMIT}개까지 얹을 수 있습니다.`); };
 
-  const place = useCallback((file: ClipMedia, target: Version, patch: ClipPatch, beside: ClipChange['beside'] = null) => {
-    const clip = { id: newId(), ...createClipPlacement({ mediaId: file.id, versionId: target.id, ...patch }, file, target), createdAt: new Date().toISOString() };
+  const place = useCallback((file: ClipMedia, target: Version, { patch, beside }: ClipChange, id = newId()) => {
     checkRoom();
-    commit(placeClip([...current.current, clip], clip.id, {}, beside)); setSelectedId(clip.id);
-    return clip.id;
+    const placement = createClipPlacement({ mediaId: file.id, versionId: target.id, ...patch }, file, target);
+    const clip = { id, ...placement, createdAt: new Date().toISOString() };
+    commit(placeClip([...current.current, clip], id, {}, beside));
+    setSelectedId(id);
+    return id;
   }, [commit]);
 
-  const addFiles = useCallback(async (files: File[], position: number, insert: boolean) => {
+  const placeMedia = useCallback((id: string, position: number, mode: ClipMode, limit?: number) => {
+    const { version, media, onError } = latest.current;
+    const item = media.find(file => file.id === id);
+    if (!version || !item) return;
+    try { place(item, version, clipAddition(item, situation(version).sequence, position, mode, limit)); }
+    catch (error) { onError((error as Error).message); }
+  }, [place, situation]);
+
+  const addFiles = useCallback(async (files: File[], position: number, mode: ClipMode, limit?: number, cue?: (id: string) => void) => {
     const target = latest.current.version;
     if (!files.length || !target) return;
     if (uploadAbort.current) { latest.current.onError('먼저 추가 중인 파일이 끝난 뒤 다시 추가해 주세요.'); return; }
-    const controller = uploadAbort.current = new AbortController(), { sequence: before } = situation(target);
-    // Kept as places in the version, so edits made while the files load do not move where they land.
-    const cut = insertPlace(before, position), anchor = anchorInSequence(before, before.frames - position < MIN_ROOM_FRAMES ? 0 : position);
-    // Several files of one kind follow each other instead of piling up on one spot.
+    const controller = uploadAbort.current = new AbortController();
+    const { sequence: before } = situation(target);
+    const cut = insertPlace(before, position), anchor = anchorInSequence(before, Math.min(position, before.frames - 1));
+    // Multiple files of the same kind follow one another. Keep the original anchor
+    // even if the user moves the playhead while a large file is being copied.
     const previous: Partial<Record<ClipMedia['kind'], string>> = {};
-    let laid = 0, inserted = 0, last = '', skipped = 0, pictures = false;
+    let added = 0, skipped = 0;
     try {
       for (const [index, file] of files.entries()) {
-        const base = { name: file.name, index, count: files.length };
-        setUploading({ ...base, stage: 'sending', progress: 0 });
-        const item = await upload<ClipMedia>('/api/clip-media', file, file.name, undefined, { signal: controller.signal, onProgress: (sent, total) => setUploading({ ...base, stage: sent >= total ? 'preparing' : 'sending', progress: total ? sent / total : 0 }) });
-        setUploaded(list => [...list, item]);
-        latest.current.media = [...latest.current.media, item];
-        const { resolved, sequence } = situation(target), follows = resolved.find(clip => clip.id === previous[item.kind]);
-        if (insert && item.kind === 'video') {
-          previous.video = place(item, target, { insert: true, startFrame: cut.startFrame }, follows ? { id: follows.id, side: 'after' } : cut.beside); inserted++;
-        } else {
-          const at = follows ? follows.frameOut : anchorToSequence(sequence, anchor.startFrame, anchor.into);
-          if (at >= sequence.frames) { skipped++; continue; }
-          previous[item.kind] = place(item, target, anchorInSequence(sequence, at)); laid++; pictures ||= item.kind === 'video';
+        checkRoom();
+        const id = newId(), base = { name: file.name, index, count: files.length };
+        cue?.(id);
+        let item = imported.current.get(file);
+        if (!item) {
+          if (files.length === 1) setPreview(previewFile(file, id, target.id, before, Math.min(position, before.frames - 1), mode, limit));
+          setUploading({ ...base, stage: 'sending', progress: 0 });
+          item = await upload<ClipMedia>('/api/clip-media', file, file.name, undefined, {
+            signal: controller.signal,
+            onProgress: (sent, total) => {
+              if (!controller.signal.aborted) setUploading({ ...base, stage: sent >= total ? 'preparing' : 'sending', progress: total ? sent / total : 0 });
+            },
+          });
+          controller.signal.throwIfAborted();
+          const saved = item;
+          imported.current.set(file, saved);
+          setUploaded(list => [...list.filter(item => item.id !== saved.id), saved]);
+          latest.current.media = [...latest.current.media.filter(item => item.id !== saved.id), saved];
         }
-        last = `${file.name} · ${time(insert && item.kind === 'video' ? cut.startFrame : anchor.startFrame)}`;
+        const { resolved, sequence } = situation(target);
+        const follows = resolved.find(clip => clip.id === previous[item.kind]);
+        if (mode === 'insert' && item.kind === 'video') {
+          const beside = follows ? { id: follows.id, side: 'after' as const } : cut.beside;
+          previous.video = place(item, target, { patch: { insert: true, startFrame: cut.startFrame }, beside }, id);
+        } else {
+          const at = follows?.frameOut ?? anchorToSequence(sequence, anchor.startFrame, anchor.into);
+          if (at >= sequence.frames) { skipped++; continue; }
+          previous[item.kind] = place(item, target, clipAddition(item, sequence, at, mode, limit), id);
+        }
+        added++;
       }
-      const left = skipped ? ` 영상 끝을 넘는 ${skipped}개는 얹지 않았습니다.` : '', where = laid + inserted > 1 ? `${laid + inserted}개를 이어서` : `${last}에`;
-      if (inserted) latest.current.onNotice(`${where} ${laid ? '넣었습니다' : '끼워 넣었습니다'}. 뒤 장면이 그만큼 밀려나며, 렌더 없이 바로 이어서 재생됩니다.${left}`);
-      else if (laid) latest.current.onNotice(`${where} 얹었습니다. 렌더 없이 재생하면 바로 들리고 보입니다.${pictures ? ' 아래 ‘끼워 넣기’를 누르면 장면 사이로 들어가 뒤 장면을 밀어냅니다.' : ''}${left}`);
-      else if (skipped) latest.current.onError('영상 끝을 넘어 얹을 자리가 없습니다. 재생 위치를 앞으로 옮겨 다시 추가해 주세요.');
+      if (skipped) latest.current.onNotice(`${added}개 추가 · 영상 끝을 넘는 ${skipped}개는 제외했습니다.`);
+      else if (added > 1) latest.current.onNotice(`${time(anchor.startFrame)}에 클립 ${added}개를 이어서 놓았습니다.`);
     } catch (error) {
       if (!isAbortError(error)) latest.current.onError(`파일을 얹지 못했습니다. ${(error as Error).message}`);
-    } finally { if (uploadAbort.current === controller) uploadAbort.current = null; setUploading(null); }
+    } finally {
+      if (uploadAbort.current === controller) {
+        uploadAbort.current = null; setUploading(null); setPreview(null);
+      }
+    }
   }, [place, situation]);
 
   const change = useCallback((id: string, patch: ClipPatch, beside: ClipChange['beside'] = null) => {
@@ -242,34 +282,62 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     })) setSelectedId(copyId);
   }, [edit, situation]);
 
+  const versions = data?.versions;
+  const signature = useMemo(() => versions && version
+    ? clipSignature(version.id, resolveClips(items, media, versions, version)) : '', [items, media, versions, version]);
+  const latestSignature = useRef(signature);
+  latestSignature.current = signature;
   const startRender = useCallback(async () => {
     const target = latest.current.version;
-    if (!target) return;
-    try { await saving.current; setRender(await api<ClipRender>('/api/clip-render', 'POST', { versionId: target.id })); }
-    catch (error) { latest.current.onError((error as Error).message); }
-  }, []);
+    if (!target || uploadAbort.current || startingRender) return;
+    setStartingRender(true);
+    try {
+      if (saving.current && !await saving.current) return;
+      if (target.id !== latest.current.version?.id || revision.current < 0 || uploadAbort.current || saving.current) return;
+      const record = await api<ClipRender>('/api/clip-render', 'POST', { versionId: target.id, revision: revision.current });
+      if (latest.current.data?.versions.some(version => version.id === target.id)) setRender(record);
+    } catch (error) { latest.current.onError((error as Error).message); }
+    finally { setStartingRender(false); }
+  }, [startingRender]);
   const cancelRender = useCallback(() => { void api('/api/clip-render', 'DELETE').catch(error => latest.current.onError((error as Error).message)); }, []);
+
   useEffect(() => {
     if (render?.status !== 'running') return;
-    let stopped = false;
-    const timer = setInterval(() => {
-      void api<ClipRender | null>('/api/clip-render').then(next => {
-        if (stopped) return;
+    const controller = new AbortController();
+    let retry: number | undefined;
+    const watch = async () => {
+      try {
+        const sent = performance.now();
+        const next = await api<ClipRender | null>(`/api/clip-render?watch=${render.id}`, 'GET', undefined, controller.signal);
+        if (controller.signal.aborted) return;
         setRender(next);
-        if (next?.status === 'completed') latest.current.onNotice('MP4가 준비됐습니다. 위쪽의 MP4 받기를 누르세요.');
+        if (next?.status === 'running' && next.id === render.id) {
+          // Older workers return immediately. Bound their request rate without
+          // delaying the completion event from a worker that supports waiting.
+          retry = window.setTimeout(watch, Math.max(0, 250 - (performance.now() - sent)));
+        }
+        if (next?.status === 'completed') {
+          latest.current.onNotice(next.signature === latestSignature.current && !uploadAbort.current
+            ? 'MP4가 준비됐습니다. 위쪽의 MP4 받기를 누르세요.'
+            : 'MP4를 만드는 동안 편집이 바뀌었습니다. 최신 내용을 받으려면 다시 만들어 주세요.');
+        }
         if (next?.status === 'failed') latest.current.onError(next.error || 'MP4를 만들지 못했습니다.');
-      }).catch(() => { /* The next poll retries. */ });
-    }, 500);
-    return () => { stopped = true; clearInterval(timer); };
+      } catch {
+        if (!controller.signal.aborted) retry = window.setTimeout(watch, 1000);
+      }
+    };
+    void watch();
+    return () => { controller.abort(); window.clearTimeout(retry); };
   }, [render?.id, render?.status]);
 
-  const signature = useMemo(() => data && version ? clipSignature(version.id, resolveClips(items, media, data.versions, version)) : '', [items, media, data, version]);
   const undo = useCallback(() => step(undoStack, redoStack), [step]), redo = useCallback(() => step(redoStack, undoStack), [step]);
   return useMemo<ClipWorkspace>(() => ({
-    items, media, selectedId, uploading, render, renderStale: Boolean(render && render.signature !== signature),
-    onSelect: setSelectedId, onAddFiles: (files, position, insert = false) => void addFiles(files, position, insert), onCancelUpload: () => uploadAbort.current?.abort(),
+    items, media, selectedId, uploading, preview, render, startingRender, renderStale: Boolean(render && render.signature !== signature),
+    onSelect: setSelectedId, onAddFiles: (files, position, mode = 'mix', limit) => void addFiles(files, position, mode, limit), onPlaceMedia: placeMedia,
+    onAddEffect: (file, position, cue) => void addFiles([file], position, 'mix', undefined, cue),
+    onCancelUpload: () => uploadAbort.current?.abort(),
     onChange: change, onToggleInsert: toggleInsert, onRemove: remove, onSplit: split, onDuplicate: duplicate,
     history: { undo: history.undo === null ? null : { at: history.undo, run: undo }, redo: history.redo === null ? null : { at: history.redo, run: redo }, changedAt: history.changedAt },
     onRender: () => void startRender(), onCancelRender: cancelRender,
-  }), [items, media, selectedId, uploading, render, signature, history, addFiles, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
+  }), [items, media, selectedId, uploading, preview, render, startingRender, signature, history, addFiles, placeMedia, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
 }

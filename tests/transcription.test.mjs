@@ -31,6 +31,6 @@ test('voice memos are converted to 16 kHz mono WAV, transcribed locally and labe
   assert.deepEqual(await readdir(join(directory, 'jobs')), [], 'temporary WAV and JSON are removed');
   await assert.rejects(transcribeVoice({ audioPath: audio, directory, config: null }), error => error.status === 409 && /WHISPER_CPP_PATH/.test(error.message));
   await assert.rejects(transcribeVoice({ audioPath: audio, directory, config: { ...config, model: join(directory, 'missing.bin') } }), error => error.status === 409 && /missing\.bin/.test(error.message));
-  await writeFile(fake.binary, '#!/bin/sh\nexit 4\n');
+  await writeFile(fake.binary, 'process.exit(4);');
   await assert.rejects(transcribeVoice({ audioPath: audio, directory, config }), error => error.status === 502 && /whisper\.cpp/.test(error.message));
 });

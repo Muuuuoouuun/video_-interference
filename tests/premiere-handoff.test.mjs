@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unzipPath } from '../scripts/verification-tools.mjs';
 import { execFileSync } from 'node:child_process';
 import sharp from 'sharp';
 import { buildPremiereBundle, preparePremiereExport } from '../apps/worker/premiere-export.mjs';
@@ -65,7 +66,7 @@ test('portable ZIP contains only JSON, instructions and transparent PNGs; requir
   const directory = await mkdtemp(join(tmpdir(), 'vi-premiere-test-'));
   try {
     const result = await preparePremiereExport(workspace(), 'v2', directory);
-    const entries = execFileSync('/usr/bin/unzip', ['-Z1', result.archivePath], { encoding: 'utf8' }).trim().split('\n');
+    const entries = execFileSync(unzipPath, ['-Z1', result.archivePath], { encoding: 'utf8' }).trim().split('\n');
     assert.equal(entries.length, 6 + result.timelineSegmentCount);
     assert.ok(entries.every(name => /^(premiere-feedback\.json|README\.txt|overlays\/\d{4}-\d{2}\.png|timeline-overlays\/vi-[a-f0-9-]+\.png)$/.test(name)));
     const bundle = bridge.validateBundle(JSON.parse(await readFile(result.manifestPath, 'utf8')));
@@ -74,9 +75,9 @@ test('portable ZIP contains only JSON, instructions and transparent PNGs; requir
       assert.equal(overlay.preview, `data:image/png;base64,${bytes.toString('base64')}`);
     }
     assert.equal(result.unplacedCount, 1);
-    const pluginEntries = execFileSync('/usr/bin/unzip', ['-Z1', result.pluginArchivePath], { encoding: 'utf8' }).trim().split('\n');
+    const pluginEntries = execFileSync(unzipPath, ['-Z1', result.pluginArchivePath], { encoding: 'utf8' }).trim().split('\n');
     assert.deepEqual(pluginEntries.sort(), ['manifest.json', 'index.html', 'main.js', 'bridge.js', 'overlays.js', 'sha256.js', 'style.css', 'README.md'].map(name => `premiere-panel/${name}`).sort());
-    const manifest = JSON.parse(execFileSync('/usr/bin/unzip', ['-p', result.pluginArchivePath, 'premiere-panel/manifest.json'], { encoding: 'utf8' }));
+    const manifest = JSON.parse(execFileSync(unzipPath, ['-p', result.pluginArchivePath, 'premiere-panel/manifest.json'], { encoding: 'utf8' }));
     assert.equal(manifest.host.app, 'premierepro');
     assert.deepEqual(manifest.requiredPermissions, { localFileSystem: 'request' });
   } finally { await rm(directory, { recursive: true, force: true }); }

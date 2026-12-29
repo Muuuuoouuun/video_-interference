@@ -33,6 +33,8 @@ export function createVertexAudioJobs({ storageRoot, project, enabled = false, g
   }
   async function status(id) {
     if (typeof id !== 'string' || !ID.test(id)) throw fail('작업 ID가 유효하지 않습니다.');
+    // A Windows reader can lock status.json during the final atomic rename.
+    if (active.has(id)) return { ...active.get(id) };
     const directory = join(await root(), id);
     let info, data;
     try {
@@ -44,7 +46,7 @@ export function createVertexAudioJobs({ storageRoot, project, enabled = false, g
       data = JSON.parse(await readFile(file, 'utf8'));
     } catch { throw fail('생성 작업을 찾지 못했습니다.', 404); }
     if (!data || data.id !== id || typeof data.createdAt !== 'string' || !['running', 'completed', 'failed'].includes(data.status)) throw fail('생성 작업 상태를 읽지 못했습니다.', 500);
-    if (data.status === 'running' && !active.has(id)) {
+    if (data.status === 'running') {
       const extension = await recoverExtension(id);
       if (extension) return { id, status: 'completed', createdAt: data.createdAt, extension, audioUrl: `/api/vertex-audio/jobs/${id}/audio` };
       return { id, status: 'interrupted', createdAt: data.createdAt, error: '앱이 중단되어 생성 결과와 과금 여부를 확인해야 합니다. 자동으로 다시 요청하지 않습니다.' };
@@ -63,8 +65,10 @@ export function createVertexAudioJobs({ storageRoot, project, enabled = false, g
       directory = join(await root(), id);
       try { await mkdir(directory, { mode: 0o700 }); }
       catch (error) { if (error?.code === 'EEXIST') throw fail('이미 사용한 요청 ID입니다.', 409); throw error; }
-      await save(directory, { id, status: 'running', createdAt });
-      const task = (async () => {
+      const running = { id, status: 'running', createdAt };
+      await save(directory, running);
+      active.set(id, running);
+      void (async () => {
         try {
           const result = await generate({ project, prompt: input.prompt, requestId: id, storageRoot, live: true });
           const extension = result.mimeType === 'audio/wav' ? 'wav' : null;
@@ -73,8 +77,7 @@ export function createVertexAudioJobs({ storageRoot, project, enabled = false, g
         } catch { await save(directory, { id, status: 'failed', createdAt }).catch(() => {}); }
         finally { active.delete(id); }
       })();
-      active.set(id, task);
-      return { id, status: 'running', createdAt };
+      return { ...running };
     } finally { reserving = false; }
   }
   async function list() {

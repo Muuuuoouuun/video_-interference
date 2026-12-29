@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile, stat, rename, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { availableParallelism, freemem } from 'node:os';
 import sharp from 'sharp';
 import { ffmpegPath, run } from './engine.mjs';
 import { mapLimit, mediaConcurrency } from './parallel.mjs';
 
 const CELL_WIDTH = 160, CELL_HEIGHT = 90, RENDERER = 'filmstrip-v1';
-// Thumbnails run beside playback, so they use at most two processes with single-threaded decodes.
-const FILMSTRIP_CONCURRENCY = 2;
+// Each row opens twelve decoders. Keep the smaller budget on busy/low-memory machines.
+const rowConcurrency = () => availableParallelism() >= 12 && freemem() >= 4 * 1024 ** 3 ? 4 : 2;
 /** Pictures one process takes from the file, each from its own place. Starting a process for every picture is slower. */
 const CELLS_PER_RUN = 12;
 const CELL_FILTER = `scale=${CELL_WIDTH}:${CELL_HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${CELL_WIDTH}:${CELL_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=rgb24`;
@@ -57,7 +58,8 @@ export async function readFilmstripCache(options) {
 async function extractRow({ videoPath, frames, path, signal }) {
   const inputs = frames.flatMap(frame => ['-threads', '1', '-ss', String(Math.max(0, frame - 0.5) / 30), '-t', '0.1', '-i', videoPath]);
   const cells = frames.map((_, index) => `[${index}:v:0]trim=end_frame=1,${CELL_FILTER}[cell${index}]`), row = frames.map((_, index) => `[cell${index}]`).join('');
-  await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', `${cells.join(';')};${row}${frames.length > 1 ? `hstack=inputs=${frames.length}` : 'null'}`, '-frames:v', '1', path], { signal, timeout: 120_000 });
+  const filter = `${cells.join(';')};${row}${frames.length > 1 ? `hstack=inputs=${frames.length}` : 'null'}`;
+  await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-filter_complex_threads', '2', ...inputs, '-filter_complex', filter, '-frames:v', '1', path], { signal, timeout: 120_000, quiet: true });
   try { return (await stat(path)).size > 0; } catch { return false; }
 }
 
@@ -71,7 +73,7 @@ export async function prepareFilmstrip(options) {
   const work = await mkdtemp(join(directory, '.filmstrip-')), started = performance.now();
   try {
     const rows = Array.from({ length: Math.ceil(info.frames.length / CELLS_PER_RUN) }, (_, index) => ({ frames: info.frames.slice(index * CELLS_PER_RUN, (index + 1) * CELLS_PER_RUN), path: join(work, `row-${index}.png`) }));
-    const complete = await mapLimit(rows, mediaConcurrency(FILMSTRIP_CONCURRENCY), (row, _, taskSignal) => extractRow({ ...row, videoPath, signal: taskSignal }), signal);
+    const complete = await mapLimit(rows, mediaConcurrency(rowConcurrency()), (row, _, taskSignal) => extractRow({ ...row, videoPath, signal: taskSignal }), signal);
     abort(signal);
     if (complete.includes(false)) throw failure('버전 길이와 실제 영상 프레임이 맞지 않아 시간축 썸네일을 만들지 못했습니다.', 409);
     const imagePath = join(work, 'sprite.png');

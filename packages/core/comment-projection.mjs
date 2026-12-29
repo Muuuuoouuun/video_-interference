@@ -1,3 +1,5 @@
+import { firstEndingAfter, segmentAt, sourceSegment } from './live-version.mjs';
+
 /** Project immutable source anchors onto a canonical 30 fps version. All ranges are half-open. */
 const unavailable = () => ({ status: 'unavailable', ranges: [], contextFrame: null, contextStatus: 'unavailable' });
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
@@ -14,7 +16,7 @@ function validVersion(version) {
 
 function sourceAtFrame(version, frame) {
   if (!Number.isInteger(frame) || frame < 0 || frame >= version.durationFrames) return null;
-  const segment = version.timelineMap.find(item => frame >= item.outputIn && frame < item.outputOut);
+  const segment = segmentAt(version.timelineMap, frame);
   if (!segment) return null;
   return segment.sourceIn + (frame - segment.outputIn) * (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
 }
@@ -25,8 +27,8 @@ export function sourceFrameOf(version, frame) {
 }
 
 function frameAtSource(version, source) {
-  const segment = version.timelineMap.find(item => source >= item.sourceIn && source < item.sourceOut);
-  if (!segment) return null;
+  const segment = sourceSegment(version.timelineMap, source);
+  if (!segment || source < segment.sourceIn) return null;
   const output = Math.round(segment.outputIn + (source - segment.sourceIn) * (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn));
   // A point may round to the exclusive end. Keep it inside its own surviving segment.
   return clamp(output, segment.outputIn, segment.outputOut - 1);
@@ -47,11 +49,12 @@ export function nextSurvivingFrame(from, to, frame) {
   if (!validVersion(from) || !validVersion(to) || from.assetId !== to.assetId) return null;
   const source = sourceAtFrame(from, frame);
   if (source === null) return null;
-  return frameAtSource(to, source) ?? to.timelineMap.find(item => item.sourceIn >= source)?.outputIn ?? null;
+  return frameAtSource(to, source) ?? sourceSegment(to.timelineMap, source)?.outputIn ?? null;
 }
 
 function sourceRanges(comment) {
   if (!Array.isArray(comment.sourceRanges) || !comment.sourceRanges.length || comment.sourceRanges.some(range => !range || !Number.isInteger(range.frameIn) || !Number.isInteger(range.frameOut) || range.frameIn < 0 || range.frameOut <= range.frameIn)) return null;
+  if (comment.sourceRanges.length === 1) return comment.sourceRanges;
   const sorted = comment.sourceRanges.map(range => ({ ...range })).sort((a, b) => a.frameIn - b.frameIn);
   const ranges = [];
   for (const range of sorted) {
@@ -71,7 +74,32 @@ function appendRange(ranges, range) {
 }
 
 export function projectComment(comment, authoredVersion, targetVersion) {
-  if (!comment || !validVersion(authoredVersion) || !validVersion(targetVersion) || authoredVersion.id !== comment.versionId || authoredVersion.assetId !== targetVersion.assetId || !Number.isInteger(comment.frameIn) || !Number.isInteger(comment.frameOut) || comment.frameIn < 0 || comment.frameOut <= comment.frameIn || comment.frameOut > authoredVersion.durationFrames) return unavailable();
+  if (!validVersion(authoredVersion) || !validVersion(targetVersion)) return unavailable();
+  return project(comment, authoredVersion, targetVersion);
+}
+
+/** Scope validation and projection reuse to one immutable set of versions.
+ * Replacing a comment or switching versions must immediately invalidate its result. */
+export function createCommentProjector(versions, targetVersion) {
+  if (!validVersion(targetVersion)) return unavailable;
+  const valid = new Map();
+  for (const version of versions ?? []) {
+    if (version === targetVersion || validVersion(version)) valid.set(version.id, version);
+  }
+  const cache = new WeakMap();
+  return comment => {
+    if (!comment || typeof comment !== 'object') return unavailable();
+    const cached = cache.get(comment);
+    if (cached) return cached;
+    const authored = valid.get(comment.versionId);
+    const result = authored ? project(comment, authored, targetVersion) : unavailable();
+    cache.set(comment, result);
+    return result;
+  };
+}
+
+function project(comment, authoredVersion, targetVersion) {
+  if (!comment || authoredVersion.id !== comment.versionId || authoredVersion.assetId !== targetVersion.assetId || !Number.isInteger(comment.frameIn) || !Number.isInteger(comment.frameOut) || comment.frameIn < 0 || comment.frameOut <= comment.frameIn || comment.frameOut > authoredVersion.durationFrames) return unavailable();
   const anchors = sourceRanges(comment);
   if (!anchors) return unavailable();
   const originalContext = comment.contextFrame ?? comment.frameIn;
@@ -82,7 +110,9 @@ export function projectComment(comment, authoredVersion, targetVersion) {
 
   if (authoredVersion.id === targetVersion.id) {
     // Source anchors have integer precision. Identity must preserve finer selections in slowed footage.
-    for (const segment of targetVersion.timelineMap) {
+    const map = targetVersion.timelineMap;
+    for (let i = firstEndingAfter(map, comment.frameIn); i < map.length && map[i].outputIn < comment.frameOut; i++) {
+      const segment = map[i];
       const frameIn = Math.max(comment.frameIn, segment.outputIn), frameOut = Math.min(comment.frameOut, segment.outputOut);
       if (frameOut <= frameIn) continue;
       const ratio = (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
@@ -93,16 +123,20 @@ export function projectComment(comment, authoredVersion, targetVersion) {
 
   let covered = 0, quantizedAway = false;
   const requested = anchors.reduce((total, range) => total + range.frameOut - range.frameIn, 0);
-  for (const segment of targetVersion.timelineMap) for (const anchor of anchors) {
-    const sourceIn = Math.max(segment.sourceIn, anchor.frameIn), sourceOut = Math.min(segment.sourceOut, anchor.frameOut);
-    if (sourceOut <= sourceIn) continue;
-    covered += sourceOut - sourceIn;
-    const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
-    // Match the renderer's graphic interval quantization; do not invent a one-frame interval.
-    const frameIn = clamp(Math.round(segment.outputIn + (sourceIn - segment.sourceIn) * ratio), segment.outputIn, segment.outputOut);
-    const frameOut = clamp(Math.round(segment.outputIn + (sourceOut - segment.sourceIn) * ratio), segment.outputIn, segment.outputOut);
-    if (frameOut <= frameIn) { quantizedAway = true; continue; }
-    appendRange(ranges, { frameIn, frameOut, sourceIn, sourceOut });
+  const map = targetVersion.timelineMap;
+  for (const anchor of anchors) {
+    for (let i = firstEndingAfter(map, anchor.frameIn, true); i < map.length && map[i].sourceIn < anchor.frameOut; i++) {
+      const segment = map[i];
+      const sourceIn = Math.max(segment.sourceIn, anchor.frameIn), sourceOut = Math.min(segment.sourceOut, anchor.frameOut);
+      if (sourceOut <= sourceIn) continue;
+      covered += sourceOut - sourceIn;
+      const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
+      // Match the renderer's graphic interval quantization; do not invent a one-frame interval.
+      const frameIn = clamp(Math.round(segment.outputIn + (sourceIn - segment.sourceIn) * ratio), segment.outputIn, segment.outputOut);
+      const frameOut = clamp(Math.round(segment.outputIn + (sourceOut - segment.sourceIn) * ratio), segment.outputIn, segment.outputOut);
+      if (frameOut <= frameIn) { quantizedAway = true; continue; }
+      appendRange(ranges, { frameIn, frameOut, sourceIn, sourceOut });
+    }
   }
   const status = covered === 0 ? 'deleted' : !ranges.length ? 'unavailable' : covered < requested || quantizedAway ? 'partial' : 'present';
   return { status, ranges, contextFrame, contextStatus };

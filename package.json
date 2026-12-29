@@ -5,13 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "worker": "node --env-file-if-exists=.env.vertex.local apps/worker/server.mjs",
+    "dev:local": "node scripts/dev.mjs --local",
+    "bench:clips": "node --env-file-if-exists=.env.media.local scripts/benchmark-clips.mjs",
+    "worker": "node --env-file-if-exists=.env.media.local --env-file-if-exists=.env.vertex.local --env-file-if-exists=.env.worker.local apps/worker/server.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --env-file-if-exists=.env.media.local --test tests/*.test.mjs",
+    "check:claude": "node --env-file-if-exists=.env.worker.local scripts/check-claude.mjs",
     "test:gemini": "node --env-file-if-exists=.env.local scripts/test-gemini-feedback.mjs",
     "export": "node --disable-warning=ExperimentalWarning scripts/export-feedback.mjs",
-    "plan": "node --disable-warning=ExperimentalWarning scripts/edit-plan.mjs",
-    "mcp": "node --disable-warning=ExperimentalWarning scripts/mcp-server.mjs"
+    "export:local": "node --disable-warning=ExperimentalWarning scripts/export-feedback.mjs --storage storage/local",
+    "plan": "node --env-file-if-exists=.env.media.local --disable-warning=ExperimentalWarning scripts/edit-plan.mjs",
+    "mcp": "node --env-file-if-exists=.env.media.local --disable-warning=ExperimentalWarning scripts/mcp-server.mjs"
   },
   "dependencies": {
     "google-auth-library": "^11.3.4",

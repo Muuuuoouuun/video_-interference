@@ -55,6 +55,20 @@ test('SSR expanded directing workspace exposes a height separator and explicit m
   assert.equal((html.match(/<video\b/g) ?? []).length, 1);
 });
 
+test('shorts adds two controls for one player and retains the original feedback timeline', () => {
+  const html = markup({ shorts: true });
+  assert.equal((html.match(/<video\b/g) ?? []).length, 1);
+  assert.match(html, /aria-label="영상 아래 재생 위치"/);
+  assert.match(html, /aria-label="재생 위치"/);
+  assert.equal((html.match(/data-timeline-seek-control[^>]*aria-valuenow="360"/g) ?? []).length, 2);
+  assert.match(html, /aria-label="피드백 1: 00:14\.00 여기 자막 수정"/);
+  assert.doesNotMatch(markup(), /vi-short-transport/);
+  const comparison = markup({ shorts: true, compareVersion: { ...version, id: 'other' } });
+  assert.equal((comparison.match(/<video\b/g) ?? []).length, 2, 'only Compare adds a second viewer');
+  const locked = markup({ shorts: true, editingLocked: true });
+  assert.equal((locked.match(/data-timeline-seek-control[^>]*aria-disabled="true"/g) ?? []).length, 2);
+});
+
 test('SSR persisted compact timeline retains seeking, markers and range handles in a 48px dock', () => {
   const html = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : '420', () => markup({ rangeActive: true }));
   assert.match(html, /data-timeline-compact="true"/);
@@ -72,6 +86,7 @@ test('SSR persisted compact timeline retains seeking, markers and range handles 
   assert.match(html, /aria-label="구간 해제"/);
   assert.match(html, /aria-label="그림 도구" aria-expanded="false"/);
   assert.match(html, /class="vi-filmstrip" hidden=""[^>]*aria-busy="false"/);
+  assert.doesNotMatch(html, /aria-label="시간축 5초 확대"/);
   assert.doesNotMatch(html, /aria-label="타임라인 상세 정보"/);
   assert.equal((html.match(/<video\b/g) ?? []).length, 1);
 });
@@ -212,6 +227,7 @@ test('SSR detail tracks start collapsed and do not mount attachment media until 
 
 test('SSR exposes a focused seek ruler without flattening the interactive comment marker group', () => {
   const html = markup();
+  assert.match(html, /aria-label="시간축 5초 확대" aria-pressed="false" aria-keyshortcuts="Alt\+9"/);
   assert.match(html, /class="vi-timeline-seek-surface" role="group" aria-label="영상 시간축 탐색"/);
   assert.match(html, /class="vi-timeline-ruler" role="slider"[^>]*tabindex="0"[^>]*aria-label="재생 위치"[^>]*aria-valuemax="899"[^>]*aria-valuenow="360"/);
   const rulerStart = html.indexOf('class="vi-timeline-ruler"');
@@ -261,7 +277,8 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   assert.match(html, /음량<\/span><input type="range"[^>]*value="80"/);
   assert.equal((html.match(/<audio\b/g) ?? []).length, 1); assert.equal((html.match(/<video\b/g) ?? []).length, 2);
   const idle = markup({ clips: { ...clips, items: [], media: [] } });
-  assert.match(idle, /음악·영상 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
+  assert.match(idle, /aria-label="효과음"/); assert.match(idle, /aria-label="영상 덮기"/);
+  assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
   const compact = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : null, () => markup({ clips }));
   assert.doesNotMatch(compact, /vi-clip-lanes/); assert.match(compact, /--vi-timeline-height:48px/); assert.equal((compact.match(/<audio\b/g) ?? []).length, 1, 'clips keep playing');
 });

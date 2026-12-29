@@ -10,8 +10,26 @@ export const wholeTimeline = durationFrames => [{ sourceIn: 0, sourceOut: durati
 /** How the file behind a version is read: a live version through its edits, a rendered file from start to end. */
 export const fileTimeline = version => version.live ? version.timelineMap : wholeTimeline(version.durationFrames);
 
+// Edits preserve source order. On either clock, the first segment ending after a frame
+// contains it or follows a cut. At a joint the frame belongs to the right-hand segment.
+export function firstEndingAfter(segments, frame, source = false) {
+  let low = 0, high = segments.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const end = source ? segments[mid].sourceOut : segments[mid].outputOut;
+    if (frame < end) high = mid;
+    else low = mid + 1;
+  }
+  return low;
+}
+
+export const sourceSegment = (segments, frame) => segments[firstEndingAfter(segments, frame, true)];
+
 /** The segment a version frame lies in, or undefined outside the version. */
-export const segmentAt = (timelineMap, frame) => timelineMap.find(item => frame >= item.outputIn && frame < item.outputOut);
+export function segmentAt(timelineMap, frame) {
+  const segment = timelineMap[firstEndingAfter(timelineMap, frame)];
+  return segment && frame >= segment.outputIn ? segment : undefined;
+}
 
 /**
  * Which source frame a version frame shows in the exported MP4. A changed speed shows the newest frame that has started
@@ -19,8 +37,13 @@ export const segmentAt = (timelineMap, frame) => timelineMap.find(item => frame 
  */
 export function shownSourceFrame(timelineMap, frame) {
   const segment = segmentAt(timelineMap, frame);
-  if (!segment) return null;
+  return segment ? shownFrameInSegment(segment, frame) : null;
+}
+
+/** As above, when the caller already knows the segment. */
+export function shownFrameInSegment(segment, frame) {
   const { sourceIn, sourceOut, speed } = segment, length = sourceOut - sourceIn;
+  if (speed === 1) return Math.min(sourceOut - 1, sourceIn + Math.floor(frame - segment.outputIn));
   // A scene that does not divide evenly repeats its last whole frame.
   const step = Math.min(frame - segment.outputIn, Math.max(1, Math.floor(length / speed)) - 1);
   let offset = Math.ceil((step + 1) * speed);
@@ -30,8 +53,9 @@ export function shownSourceFrame(timelineMap, frame) {
 
 /** Source position of a version frame in fractions of a frame, always inside the frame that is shown there. */
 export function sourcePosition(timelineMap, frame) {
-  const segment = segmentAt(timelineMap, Math.floor(frame)), shown = shownSourceFrame(timelineMap, Math.floor(frame));
-  if (!segment || shown === null) return null;
+  const whole = Math.floor(frame), segment = segmentAt(timelineMap, whole);
+  if (!segment) return null;
+  const shown = shownFrameInSegment(segment, whole);
   const exact = segment.sourceIn + (frame - segment.outputIn) * (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
   return clamp(exact, shown, shown + 0.95);
 }
@@ -59,7 +83,9 @@ export function playbackRuns(timelineMap) {
 /** Maps a request made on any version back onto immutable source frame ranges. */
 export function mapToSource(timelineMap, frameIn, frameOut) {
   const ranges = [];
-  for (const segment of timelineMap) {
+  for (let i = firstEndingAfter(timelineMap, frameIn); i < timelineMap.length; i++) {
+    const segment = timelineMap[i];
+    if (segment.outputIn >= frameOut) break;
     const start = Math.max(frameIn, segment.outputIn), end = Math.min(frameOut, segment.outputOut);
     if (end <= start) continue;
     const ratio = (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
@@ -75,16 +101,37 @@ export function mapToSource(timelineMap, frameIn, frameOut) {
 /** Where source ranges are in a version now; nothing where they were cut. Parts that follow each other are one range. */
 export function mapToOutput(timelineMap, sourceRanges) {
   const ranges = [];
-  for (const segment of timelineMap) for (const range of sourceRanges) {
-    const start = Math.max(segment.sourceIn, range.frameIn), end = Math.min(segment.sourceOut, range.frameOut);
-    if (end <= start) continue;
-    const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
-    const frameIn = Math.round(segment.outputIn + (start - segment.sourceIn) * ratio);
-    const frameOut = Math.round(segment.outputIn + (end - segment.sourceIn) * ratio);
-    if (frameOut <= frameIn) continue;
-    if (ranges.at(-1)?.frameOut === frameIn) ranges.at(-1).frameOut = frameOut; else ranges.push({ frameIn, frameOut });
+  if (!sourceRanges.length) return ranges;
+  // Normal requests have ordered, disjoint ranges. Keep segment-first order for
+  // imported overlapping or out-of-order ranges as well.
+  const sorted = sourceRanges.every((range, i) => !i || sourceRanges[i - 1].frameOut <= range.frameIn);
+  let first = 0;
+  const start = sorted ? firstEndingAfter(timelineMap, sourceRanges[0].frameIn, true) : 0;
+  for (let i = start; i < timelineMap.length; i++) {
+    const segment = timelineMap[i];
+    if (sorted) {
+      if (segment.sourceIn >= sourceRanges.at(-1).frameOut) break;
+      while (sourceRanges[first].frameOut <= segment.sourceIn) first++;
+    }
+    for (let j = first; j < sourceRanges.length; j++) {
+      const range = sourceRanges[j];
+      if (sorted && range.frameIn >= segment.sourceOut) break;
+      projectRange(ranges, segment, range);
+    }
   }
   return ranges;
+}
+
+function projectRange(ranges, segment, range) {
+  const start = Math.max(segment.sourceIn, range.frameIn), end = Math.min(segment.sourceOut, range.frameOut);
+  if (end <= start) return;
+  const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
+  const frameIn = Math.round(segment.outputIn + (start - segment.sourceIn) * ratio);
+  const frameOut = Math.round(segment.outputIn + (end - segment.sourceIn) * ratio);
+  if (frameOut <= frameIn) return;
+  const previous = ranges.at(-1);
+  if (previous?.frameOut === frameIn) previous.frameOut = frameOut;
+  else ranges.push({ frameIn, frameOut });
 }
 
 /** Where scenes were taken out: the version frame of the joint and how much of the original is missing there. */
@@ -101,8 +148,13 @@ export function timelineJoints(timelineMap, sourceFrames) {
 
 /** Scene changes of the original where they are in a version, plus the places where a scene was taken out. */
 export function sceneChanges(timelineMap, cuts, sourceFrames) {
-  const end = timelineMap.at(-1).outputOut, inside = cuts.filter(cut => timelineMap.some(segment => cut > segment.sourceIn && cut < segment.sourceOut)).map(cut => placeOf(timelineMap, cut));
-  return [...new Set([...inside, ...timelineJoints(timelineMap, sourceFrames).map(joint => joint.at)])].filter(frame => frame > 0 && frame < end).sort((left, right) => left - right);
+  const end = timelineMap.at(-1).outputOut;
+  const changes = new Set(timelineJoints(timelineMap, sourceFrames).map(joint => joint.at));
+  for (const cut of cuts) {
+    const segment = sourceSegment(timelineMap, cut);
+    if (segment && cut > segment.sourceIn) changes.add(frameInSegment(segment, cut));
+  }
+  return [...changes].filter(frame => frame > 0 && frame < end).sort((left, right) => left - right);
 }
 
 /** Whether a graphic is on screen at a version frame. */
@@ -121,8 +173,11 @@ export function followRange(from, to, range) {
 
 /** The place a source frame has in a version, or where it would be if it had not been cut. */
 export function placeOf(timelineMap, sourceFrame) {
-  const segment = timelineMap.find(item => sourceFrame < item.sourceOut);
-  if (!segment) return timelineMap.at(-1).outputOut;
+  const segment = sourceSegment(timelineMap, sourceFrame);
+  return segment ? frameInSegment(segment, sourceFrame) : timelineMap.at(-1).outputOut;
+}
+
+function frameInSegment(segment, sourceFrame) {
   if (sourceFrame <= segment.sourceIn) return segment.outputIn;
   return Math.min(segment.outputOut - 1, Math.round(segment.outputIn + (sourceFrame - segment.sourceIn) * (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn)));
 }

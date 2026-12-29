@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
+import { unzipPath } from './verification-tools.mjs';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import { ffmpegPath, ingest, mapToSource, renderVideo, run } from '../apps/worker/engine.mjs';
@@ -101,13 +102,13 @@ export async function verifyFeedbackExport({ sourcePath, directory }) {
   assert.ok(section(deleted.id).includes('작성 v1: 00:01.000–00:02.000'));
   assert.ok(section(deleted.id).includes('현재 버전에서 삭제된 구간'));
   for (const text of [markdown, json]) { assert.ok(!text.includes(sourcePath) && !text.includes(directory) && !text.includes('/Users/') && !text.includes('/Volumes/'), 'Export documents cannot depend on local absolute paths.'); assert.ok(!text.includes('/media/'), 'Export links must stay usable after unzipping on another machine.'); }
-  const archiveEntries = (await run('/usr/bin/unzip', ['-Z1', result.archivePath])).trim().split('\n').filter(Boolean);
+  const archiveEntries = (await run(unzipPath, ['-Z1', result.archivePath])).trim().split('\n').filter(Boolean);
   assert.ok(archiveEntries.includes('feedback.md') && archiveEntries.includes('manifest.json'));
   assert.ok(archiveEntries.every(path => !isAbsolute(path) && !path.split('/').includes('..')));
   assert.ok(archiveEntries.every(path => !/\.(?:mp4|mov|mkv|avi|mxf|webm)$/i.test(path)), 'No original or edited video may be included in the handoff.');
   for (const path of paths) assert.ok(archiveEntries.includes(path), `ZIP omitted ${path}`);
   const unpacked = await mkdtemp(join(directory, 'portable-unpacked-'));
-  await run('/usr/bin/unzip', ['-q', result.archivePath, '-d', unpacked]);
+  await run(unzipPath, ['-q', result.archivePath, '-d', unpacked]);
   assert.deepEqual(JSON.parse(await readFile(join(unpacked, 'manifest.json'), 'utf8')), manifest);
   assert.equal(await readFile(join(unpacked, 'feedback.md'), 'utf8'), markdown);
   for (const path of paths) assert.equal(await hash(join(unpacked, path)), await hash(join(result.directory, path)));

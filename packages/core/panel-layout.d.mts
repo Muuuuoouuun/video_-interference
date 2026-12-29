@@ -1,6 +1,6 @@
 export type PanelSide = 'project' | 'feedback';
-export interface PanelWidths { project: number; feedback: number }
-export interface PanelOpen { project: boolean; feedback: boolean }
+export interface PanelWidths { project: number; feedback: number; viewer?: number }
+export interface PanelOpen { project: boolean; feedback: boolean; shortsHeight?: number }
 export const PANEL_DEFAULTS: Readonly<PanelWidths>;
 export const PANEL_LIMITS: Readonly<Record<PanelSide, Readonly<{ min: number; max: number }>>>;
 export const COLLAPSED_WIDTHS: Readonly<PanelWidths>;

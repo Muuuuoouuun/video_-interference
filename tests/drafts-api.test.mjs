@@ -1,3 +1,4 @@
+import { workerUrl } from './worker-url.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,7 +14,7 @@ import { captionLayout } from '../packages/core/caption.mjs';
 import { shownSourceFrame } from '../packages/core/live-version.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const base = 'http://127.0.0.1:4341', WIDTH = 320, HEIGHT = 180;
+const WIDTH = 320, HEIGHT = 180;
 const pause = ms => new Promise(done => setTimeout(done, ms));
 /** Every frame of the sample carries its number as ten black or white bars along the bottom. */
 const NUMBERED = `geq=lum='if(gte(Y,140),if(mod(floor(N/pow(2,floor(X/32))),2),235,16),lum(X,Y))':cb='if(gte(Y,140),128,cb(X,Y))':cr='if(gte(Y,140),128,cr(X,Y))'`;
@@ -23,14 +24,9 @@ const picture = path => sharp(path).removeAlpha().raw().toBuffer();
 await test('drafts play, step back and forth, and export exactly what was played', { timeout: 120_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), "video-interference dra'fts, "));
   await run(ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${WIDTH}x${HEIGHT}:rate=30:duration=13`, '-f', 'lavfi', '-i', 'sine=frequency=440:duration=13', '-vf', NUMBERED, '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', '-c:a', 'aac', join(storage, 'sample.mp4')]);
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4341', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'sample.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill('SIGKILL'); done(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let attempt = 0; ; attempt++) {
-    if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* starting */ }
-    await pause(100);
-  }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', value) => { const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) }); return { status: response.status, value: await response.json() }; };
   const ok = async (...input) => { const result = await request(...input); assert.ok(result.status < 300, `${input[0]}: ${JSON.stringify(result.value).slice(0, 300)}`); return result.value; };
   const active = state => state.versions.find(version => version.id === state.project.activeVersionId);

@@ -189,7 +189,7 @@ test('symlinked audio output directory is rejected before provider call', async 
   const f = await fixture(t);
   const target = join(f.storageRoot, 'audio-target');
   await mkdir(target);
-  await symlink(target, join(f.storageRoot, 'vertex-audio'));
+  await symlink(target, join(f.storageRoot, 'vertex-audio'), process.platform === 'win32' ? 'junction' : 'dir');
 
   let calls = 0;
   await assert.rejects(

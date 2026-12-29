@@ -72,6 +72,6 @@ test('restart recovers a fully written image without a second paid request', asy
 
 test('symlinked job storage is rejected', async t => {
   const f = await fixture(t, async () => {}), outside = join(f.storageRoot, 'other');
-  await mkdir(outside); await symlink(outside, join(f.storageRoot, 'vertex-image-jobs'));
+  await mkdir(outside); await symlink(outside, join(f.storageRoot, 'vertex-image-jobs'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(f.jobs.list(), error => error.status === 500);
 });

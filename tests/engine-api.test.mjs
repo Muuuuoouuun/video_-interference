@@ -1,8 +1,10 @@
+import { workerUrl } from './worker-url.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { mkdtemp, readFile, readdir, stat, rm, writeFile, access, chmod } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, stat, rm, writeFile, access } from 'node:fs/promises';
+import { unzipPath } from '../scripts/verification-tools.mjs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,22 +17,15 @@ import { createHash } from 'node:crypto';
 import { IMAGE_ATTACHMENT_LIMIT, commentAttachmentInput } from '../packages/core/comment-attachments.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const base = 'http://127.0.0.1:4319';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 await test('loopback API preserves approvals, versions, media boundaries and imported project archives', { timeout: 120_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-api-'));
   const samplePath = join(storage, 'bootstrap-demo.mp4');
   await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25:duration=13', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=13', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', samplePath]);
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: samplePath, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk.toString(); }); child.stderr.on('data', chunk => { log += chunk.toString(); });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: samplePath, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (child.exitCode !== null) throw new Error(`worker failed: ${log}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
-    if (attempt === 199) throw new Error(`worker readiness timed out: ${log}`);
-    await pause(100);
-  }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', value) => {
     const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) });
     return { response, value: await response.json() };
@@ -190,7 +185,7 @@ await test('loopback API preserves approvals, versions, media boundaries and imp
   const suffix = await fetch(`${base}${latest.mediaUrl}`, { headers: { range: 'bytes=-16' } }); assert.equal(suffix.status, 206); assert.equal((await suffix.arrayBuffer()).byteLength, 16);
   assert.equal((await fetch(`${base}${latest.mediaUrl}`, { headers: { range: 'bytes=999999999999-' } })).status, 416);
   assert.equal((await fetch(`${base}/api/state`, { headers: { origin: 'https://evil.example' } })).status, 403);
-  const foreignHostStatus = await new Promise((resolve, reject) => http.get(`${base}/api/state`, { headers: { host: 'evil.example:4319' } }, response => { response.resume(); resolve(response.statusCode); }).on('error', reject));
+  const foreignHostStatus = await new Promise((resolve, reject) => http.get(`${base}/api/state`, { headers: { host: `evil.example:${new URL(base).port}` } }, response => { response.resume(); resolve(response.statusCode); }).on('error', reject));
   assert.equal(foreignHostStatus, 403);
   assert.equal((await fetch(`${base}/media/%2e%2e%2fetc%2fpasswd`)).status, 404);
   const invalidName = await fetch(`${base}/api/assets`, { method: 'POST', headers: { 'x-file-name': encodeURIComponent('../outside.mp4') }, body: Buffer.from('invalid') }); assert.equal(invalidName.status, 400);
@@ -206,15 +201,9 @@ await test('loopback API preserves approvals, versions, media boundaries and imp
 
 await test('repository without an optional demo boots empty and accepts its first video', { timeout: 30_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-empty-api-'));
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'no-such-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk.toString(); }); child.stderr.on('data', chunk => { log += chunk.toString(); });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'no-such-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (child.exitCode !== null) throw new Error(`empty worker failed: ${log}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
-    if (attempt === 99) throw new Error(`empty worker readiness timed out: ${log}`);
-    await pause(100);
-  }
+  const base = await workerUrl(child);
   const before = await (await fetch(`${base}/api/state`)).json(); assert.equal(before.empty, true); assert.equal(before.capabilities.fps, 30); assert.equal(before.capabilities.interpreter, 'local-rules');
   const premature = await fetch(`${base}/api/comments`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ versionId: 'none', frameIn: 0, text: '삭제' }) }); assert.equal(premature.status, 409);
   const fixture = join(storage, 'first.mp4');
@@ -226,9 +215,8 @@ await test('repository without an optional demo boots empty and accepts its firs
 await test('pending workspace writes cannot cross imports or overwrite an approved interpretation', { timeout: 60_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-workspace-races-'));
   const control = join(storage, 'offline-fetch');
-  const stubPath = fileURLToPath(new URL('./engine-fetch-stub.mjs', import.meta.url));
-  const child = spawn(process.execPath, ['--import', stubPath, 'apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: 'offline-stub-only', ANTHROPIC_MODEL: 'offline-stub-only', VI_TEST_FETCH_CONTROL: control }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk.toString(); }); child.stderr.on('data', chunk => { log += chunk.toString(); });
+  const stubPath = new URL('./engine-fetch-stub.mjs', import.meta.url).href;
+  const child = spawn(process.execPath, ['--import', stubPath, 'apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: 'offline-stub-only', ANTHROPIC_MODEL: 'offline-stub-only', VI_TEST_FETCH_CONTROL: control }, stdio: ['ignore', 'pipe', 'pipe'] });
   const openRequests = [];
   t.after(async () => {
     for (const request of openRequests) request.destroy();
@@ -236,12 +224,7 @@ await test('pending workspace writes cannot cross imports or overwrite an approv
     if (child.exitCode === null) await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); });
     await rm(storage, { recursive: true, force: true });
   });
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (child.exitCode !== null) throw new Error(`race worker failed: ${log}`);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
-    if (attempt === 99) throw new Error(`race worker readiness timed out: ${log}`);
-    await pause(50);
-  }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', body) => {
     const response = await fetch(`${base}${path}`, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
     return { status: response.status, value: await response.json() };
@@ -328,16 +311,10 @@ await test('pending workspace writes cannot cross imports or overwrite an approv
 
 await test('worker SIGTERM drains an active native render and preserves recoverable state on restart', { timeout: 40_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-worker-shutdown-'));
-  let child, log = '';
+  let child, base;
   const start = async () => {
-    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', chunk => { log += chunk.toString(); }); child.stderr.on('data', chunk => { log += chunk.toString(); });
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if (child.exitCode !== null) throw new Error(`shutdown worker failed: ${log}`);
-      try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {}
-      await pause(25);
-    }
-    throw new Error(`shutdown worker readiness timed out: ${log}`);
+    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    base = await workerUrl(child);
   };
   const stop = async () => {
     if (!child || child.exitCode !== null) return;
@@ -345,7 +322,8 @@ await test('worker SIGTERM drains an active native render and preserves recovera
       const timer = setTimeout(() => reject(new Error('Worker did not finish bounded shutdown.')), 3500);
       child.once('exit', code => { clearTimeout(timer); resolve(code); });
     });
-    child.kill('SIGTERM'); assert.equal(await exiting, 0);
+    if (process.platform === 'win32') child.disconnect(); else child.kill('SIGTERM');
+    assert.equal(await exiting, 0);
   };
   t.after(async () => { if (child?.exitCode === null) { try { await stop(); } catch { child.kill('SIGKILL'); } } await rm(storage, { recursive: true, force: true }); });
   const request = async (path, method = 'GET', body) => {
@@ -385,21 +363,16 @@ await test('worker SIGTERM drains an active native render and preserves recovera
 
 await test('append-only supplements preserve originals, invalidate approvals atomically and survive restart', { timeout: 60_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-supplements-'));
-  let child, log = '';
+  let child, base;
   const start = async () => {
-    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', chunk => { log += chunk.toString(); }); child.stderr.on('data', chunk => { log += chunk.toString(); });
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if (child.exitCode !== null) throw new Error(`supplement worker failed: ${log}`);
-      try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {}
-      await pause(25);
-    }
-    throw new Error(`supplement worker readiness timed out: ${log}`);
+    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing-demo.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    base = await workerUrl(child);
   };
   const stop = async () => {
     if (!child || child.exitCode !== null) return;
     const exiting = new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('Worker did not exit.')), 3500); child.once('exit', code => { clearTimeout(timer); resolve(code); }); });
-    child.kill('SIGTERM'); assert.equal(await exiting, 0);
+    if (process.platform === 'win32') child.disconnect(); else child.kill('SIGTERM');
+    assert.equal(await exiting, 0);
   };
   t.after(async () => { if (child?.exitCode === null) { try { await stop(); } catch { child.kill('SIGKILL'); } } await rm(storage, { recursive: true, force: true }); });
   const request = async (path, method = 'GET', body) => {
@@ -444,7 +417,7 @@ await test('append-only supplements preserve originals, invalidate approvals ato
   for (const scene of manifest.sceneFrames) assert.equal((await fetch(`${base}${scene.mediaUrl}`, { method: 'HEAD' })).status, 200);
   const archiveResponse = await fetch(`${base}${prepared.value.archiveUrl}?download=1`); assert.equal(archiveResponse.status, 200); assert.match(archiveResponse.headers.get('content-type'), /application\/zip/);
   const archivePath = join(storage, 'downloaded-context.zip'); await writeFile(archivePath, Buffer.from(await archiveResponse.arrayBuffer()));
-  const names = (await run('/usr/bin/unzip', ['-Z1', archivePath])).trim().split('\n'); assert.ok(names.includes('manifest.json') && names.includes('sheet.jpg')); assert.equal(names.length, manifest.files.length + 1); assert.deepEqual(names.filter(name => name !== 'manifest.json').sort(), manifest.files.map(file => file.path).sort());
+  const names = (await run(unzipPath, ['-Z1', archivePath])).trim().split('\n'); assert.ok(names.includes('manifest.json') && names.includes('sheet.jpg')); assert.equal(names.length, manifest.files.length + 1); assert.deepEqual(names.filter(name => name !== 'manifest.json').sort(), manifest.files.map(file => file.path).sort());
   const afterPreparation = (await request('/api/state')).value; assert.deepEqual(afterPreparation.comments, beforePreparation.comments); assert.deepEqual(afterPreparation.ops, beforePreparation.ops); assert.deepEqual(afterPreparation.versions, beforePreparation.versions);
   const held = await request(`/api/comments/${multiDrawing.id}/interpret`, 'POST', {}); assert.equal(held.status, 200); assert.deepEqual(held.value.ops, []); assert.match(held.value.clarification, /한 장면/);
   const preservedMulti = await request(`/api/comments/${multiDrawing.id}/supplements`, 'POST', { text: '각 장면 표시를 참고 자료로 보관' }); assert.equal(preservedMulti.status, 200); assert.deepEqual(preservedMulti.value.drawings, drawings);
@@ -483,14 +456,9 @@ await test('append-only supplements preserve originals, invalidate approvals ato
 
 await test('applied visual layers can be replaced or removed in a new immutable approved version', { timeout: 90_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-layer-api-'));
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'absent.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'absent.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { child.kill('SIGTERM'); if (child.exitCode === null) await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (child.exitCode !== null) throw new Error(log);
-    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {}
-    if (attempt === 99) throw new Error(`layer worker timed out: ${log}`); await pause(50);
-  }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', value) => {
     const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) });
     return { status: response.status, value: await response.json() };
@@ -588,18 +556,18 @@ await test('applied visual layers can be replaced or removed in a new immutable 
 
 await test('filmstrip API deduplicates lazy work, persists cache and yields to rendering, import and shutdown', { timeout: 60_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-filmstrip-api-'));
-  const wrapper = join(storage, 'ffmpeg-wrapper.sh'), hold = join(storage, 'hold-filmstrip'), calls = join(storage, 'filmstrip-calls');
-  await writeFile(wrapper, '#!/bin/sh\ncase "$*" in\n  *".filmstrip-"*)\n    echo started >> "$VI_TEST_FILMSTRIP_CALLS"\n    trap \'exit 143\' TERM INT\n    while test -f "$VI_TEST_FILMSTRIP_HOLD"; do sleep 0.05; done\n    ;;\nesac\nexec "$VI_TEST_REAL_FFMPEG" "$@"\n'); await chmod(wrapper, 0o755);
-  const children = []; let log = '';
+  const wrapper = join(root, 'tests', 'hold-ffmpeg.mjs'), hold = join(storage, 'hold-filmstrip'), calls = join(storage, 'filmstrip-calls');
+  const children = []; let base, log = '';
   const startWorker = async () => {
-    const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), FFMPEG_PATH: wrapper, VI_TEST_REAL_FFMPEG: ffmpegPath, VI_TEST_FILMSTRIP_HOLD: hold, VI_TEST_FILMSTRIP_CALLS: calls, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), FFMPEG_PATH: wrapper, VI_REAL_FFMPEG: ffmpegPath, VI_HOLD_MATCH: '.filmstrip-', VI_HOLD_PATH: hold, VI_HOLD_CALLS: calls, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     children.push(child); child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
-    for (let attempt = 0; attempt < 100; attempt++) { if (child.exitCode !== null) throw new Error(log); try { if ((await fetch(`${base}/api/health`)).ok) return child; } catch {} await pause(50); }
-    throw new Error(`filmstrip worker readiness timed out: ${log}`);
+    base = await workerUrl(child);
+    return child;
   };
   const stop = async child => {
     if (child.exitCode !== null) return;
-    child.kill('SIGTERM'); await new Promise((resolve, reject) => { const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('filmstrip shutdown timed out')); }, 3000); child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`worker exit ${code}: ${log}`)); }); });
+    if (process.platform === 'win32') child.disconnect(); else child.kill('SIGTERM');
+    await new Promise((resolve, reject) => { const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('filmstrip shutdown timed out')); }, 3000); child.once('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`worker exit ${code}: ${log}`)); }); });
   };
   t.after(async () => { await rm(hold, { force: true }); for (const child of children) { if (child.exitCode === null) await stop(child); } await rm(storage, { recursive: true, force: true }); });
   let child = await startWorker();
@@ -649,12 +617,10 @@ await test('filmstrip API deduplicates lazy work, persists cache and yields to r
 });
 
 await test('feedback handoff exports authored scenes, annotations and portable attachments without including videos', { timeout: 90_000 }, async t => {
-  const storage = await mkdtemp(join(tmpdir(), 'video-interference-feedback-api-')), hold = join(storage, 'hold-export'), calls = join(storage, 'export-calls'), wrapper = join(storage, 'ffmpeg.sh');
-  await writeFile(wrapper, '#!/bin/sh\ncase "$*" in\n  *".feedback-export-"*)\n    echo started >> "$VI_EXPORT_CALLS"\n    trap \'exit 143\' TERM INT\n    while test -f "$VI_EXPORT_HOLD"; do sleep 0.05; done\n    ;;\nesac\nexec "$VI_REAL_FFMPEG" "$@"\n'); await chmod(wrapper, 0o755);
-  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), FFMPEG_PATH: wrapper, VI_REAL_FFMPEG: ffmpegPath, VI_EXPORT_HOLD: hold, VI_EXPORT_CALLS: calls, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
+  const storage = await mkdtemp(join(tmpdir(), 'video-interference-feedback-api-')), hold = join(storage, 'hold-export'), calls = join(storage, 'export-calls'), wrapper = join(root, 'tests', 'hold-ffmpeg.mjs');
+  const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), FFMPEG_PATH: wrapper, VI_REAL_FFMPEG: ffmpegPath, VI_HOLD_MATCH: '.feedback-export-', VI_HOLD_PATH: hold, VI_HOLD_CALLS: calls, ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(async () => { await rm(hold, { force: true }); child.kill('SIGTERM'); if (child.exitCode === null) await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
-  for (let index = 0; index < 100; index++) { if (child.exitCode !== null) throw new Error(log); try { if ((await fetch(`${base}/api/health`)).ok) break; } catch {} if (index === 99) throw new Error(log); await pause(50); }
+  const base = await workerUrl(child);
   const request = async (path, method = 'GET', value) => { const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) }); return { status: response.status, value: await response.json() }; };
   const source = join(storage, 'with-audio.mp4');
   await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source]);
@@ -706,8 +672,8 @@ await test('feedback handoff exports authored scenes, annotations and portable a
   assert.match(jsonl.find(line => line.id === feedback.id).drawings[0].where, /화면 왼쪽 위/); assert.ok((await vttResponse.text()).startsWith('WEBVTT'));
   assert.match(markdown, /검토 가능한 시간별 피드백 브리프/); assert.match(markdown, /현재 버전에서 삭제된 구간/); assert.match(markdown, /자동 영상 분석 결과가 아닙니다/); assert.ok(markdown.includes(feedback.sceneDescription));
   const archive = join(storage, 'handoff.zip'); await writeFile(archive, Buffer.from(await (await fetch(`${base}${first.value.archiveUrl}?download=1`)).arrayBuffer()));
-  const names = (await run('/usr/bin/unzip', ['-Z1', archive])).trim().split('\n'); assert.ok(['feedback.md', 'feedback.jsonl', 'feedback.vtt', 'manifest.json'].every(name => names.includes(name))); assert.equal(names.length, manifest.files.length + 4); assert.ok(names.every(name => !name.startsWith('/') && !name.includes('..') && !/\.(mp4|mov|webm|mkv|avi)$/i.test(name)));
-  const unpacked = join(storage, 'unpacked'); await run('/usr/bin/unzip', ['-q', archive, '-d', unpacked]);
+  const names = (await run(unzipPath, ['-Z1', archive])).trim().split('\n'); assert.ok(['feedback.md', 'feedback.jsonl', 'feedback.vtt', 'manifest.json'].every(name => names.includes(name))); assert.equal(names.length, manifest.files.length + 4); assert.ok(names.every(name => !name.startsWith('/') && !name.includes('..') && !/\.(mp4|mov|webm|mkv|avi)$/i.test(name)));
+  const unpacked = join(storage, 'unpacked'); await run(unzipPath, ['-q', archive, '-d', unpacked]);
   const audio = manifest.files.find(file => file.mimeType === 'audio/mp4'); assert.ok(audio);
   const voiceInfo = JSON.parse(await run(ffprobePath, ['-v', 'error', '-show_streams', '-of', 'json', join(unpacked, audio.path)])); assert.ok(voiceInfo.streams.every(stream => stream.codec_type === 'audio'), 'a video uploaded as a voice memo exports audio only');
   for (const file of manifest.files) assert.equal(createHash('sha256').update(await readFile(join(unpacked, file.path))).digest('hex'), file.sha256);
@@ -721,17 +687,16 @@ await test('feedback handoff exports authored scenes, annotations and portable a
 
 await test('feedback edit, trash and restore preserve materials, invalidate approvals and leave rendered history immutable', { timeout: 90_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-feedback-mutations-'));
-  let child, log = '';
+  let child, base;
   const start = async () => {
-    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
-    for (let index = 0; index < 100; index++) { if (child.exitCode !== null) throw new Error(log); try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {} await pause(30); }
-    throw new Error(`Feedback mutation worker did not start: ${log}`);
+    child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    base = await workerUrl(child);
   };
   const stop = async () => {
     if (!child || child.exitCode !== null) return;
     const done = new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error('Worker did not stop')), 3500); child.once('exit', code => { clearTimeout(timer); resolve(code); }); });
-    child.kill('SIGTERM'); assert.equal(await done, 0);
+    if (process.platform === 'win32') child.disconnect(); else child.kill('SIGTERM');
+    assert.equal(await done, 0);
   };
   t.after(async () => { if (child?.exitCode === null) { try { await stop(); } catch { child.kill('SIGKILL'); } } await rm(storage, { recursive: true, force: true }); });
   const request = async (path, method = 'GET', body) => { const response = await fetch(`${base}${path}`, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }); return { status: response.status, value: await response.json() }; };
@@ -806,7 +771,12 @@ await test('feedback edit, trash and restore preserve materials, invalidate appr
   const all = await request('/api/feedback-exports', 'POST', { versionId }); assert.equal(all.status, 200); assert.equal(all.value.commentCount, 1);
   assert.equal(await (await fetch(`${base}${brief.value.manifestUrl}`)).text(), briefBefore, 'a previously exported immutable snapshot stays unchanged');
   const beforeRestart = (await request('/api/state')).value; assert.deepEqual(beforeRestart.deletedComments.map(comment => comment.id).sort(), [original.id, textOnly.id].sort());
-  await stop(); await start(); assert.deepEqual((await request('/api/state')).value, beforeRestart, 'trash and revision history survive restart');
+  const args = beforeRestart.capabilities.planTool.args, portIndex = args.indexOf('--port') + 1;
+  assert.equal(args[portIndex], new URL(base).port);
+  await stop(); await start();
+  // Only the ephemeral listening address changes across this restart.
+  args[portIndex] = new URL(base).port;
+  assert.deepEqual((await request('/api/state')).value, beforeRestart, 'trash and revision history survive restart');
   assert.equal((await request(`${path}/restore`, 'POST', {})).status, 200); const restored = (await request(`/api/comments/${textOnly.id}/restore`, 'POST', {})).value; assert.equal(restored.status, 'received'); assert.equal(restored.deletedAt, undefined);
   assert.equal((await request('/api/state')).value.ops.length, 0, 'restoring feedback does not restore its stale approval');
   assert.deepEqual((await request('/api/state')).value.comments.find(comment => comment.id === original.id), edited.value);
@@ -854,14 +824,13 @@ await test('feedback edit, trash and restore preserve materials, invalidate appr
 await test('explicit local transcription stores labelled ASR text that flows into the handoff, and stays off when unconfigured', { timeout: 90_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-transcribe-api-')), fake = await fakeWhisper(storage);
   const start = env => {
-    const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '4319', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '', WHISPER_CPP_PATH: '', WHISPER_MODEL_PATH: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
-    return { child, log: () => log };
+    const child = spawn(process.execPath, ['apps/worker/server.mjs'], { cwd: root, env: { ...process.env, PORT: '0', VI_STORAGE_ROOT: storage, VI_SAMPLE_PATH: join(storage, 'missing.mp4'), ANTHROPIC_API_KEY: '', ANTHROPIC_MODEL: '', WHISPER_CPP_PATH: '', WHISPER_MODEL_PATH: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    return child;
   };
   const stop = async child => { child.kill('SIGTERM'); if (child.exitCode === null) await new Promise(resolve => { child.once('exit', resolve); setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000).unref(); }); };
-  const ready = async worker => { for (let index = 0; index < 100; index++) { if (worker.child.exitCode !== null) throw new Error(worker.log()); try { if ((await fetch(`${base}/api/health`)).ok) return; } catch {} await pause(50); } throw new Error(worker.log()); };
+  let base;
   const request = async (path, method = 'GET', value) => { const response = await fetch(`${base}${path}`, { method, ...(value === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) }) }); return { status: response.status, value: await response.json() }; };
-  let worker = start({}); t.after(async () => { await stop(worker.child); await rm(storage, { recursive: true, force: true }); }); await ready(worker);
+  let worker = start({}); t.after(async () => { await stop(worker); await rm(storage, { recursive: true, force: true }); }); base = await workerUrl(worker);
   const source = join(storage, 'source.mp4'); await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30:d=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', source]);
   assert.equal((await fetch(`${base}/api/assets`, { method: 'POST', headers: { 'x-file-name': 'voice-source.mp4', 'content-type': 'video/mp4' }, body: await readFile(source) })).status, 201);
   const voiceSource = join(storage, 'memo.m4a'); await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=2', '-c:a', 'aac', voiceSource]);
@@ -870,7 +839,7 @@ await test('explicit local transcription stores labelled ASR text that flows int
   const image = await upload('reference', 'ref.png', await sharp({ create: { width: 20, height: 20, channels: 3, background: '#00FF00' } }).png().toBuffer(), 'image/png');
   const state = (await request('/api/state')).value; assert.equal(state.capabilities.transcription, false);
   const disabled = await request(`/api/attachments/${voice.id}/transcribe`, 'POST', {}); assert.equal(disabled.status, 409); assert.match(disabled.value.error, /WHISPER_CPP_PATH/);
-  await stop(worker.child); worker = start({ WHISPER_CPP_PATH: fake.binary, WHISPER_MODEL_PATH: fake.model }); await ready(worker);
+  await stop(worker); worker = start({ WHISPER_CPP_PATH: fake.binary, WHISPER_MODEL_PATH: fake.model }); base = await workerUrl(worker);
   assert.equal((await request('/api/state')).value.capabilities.transcription, true);
   const versionId = state.versions[0].id;
   const comment = (await request('/api/comments', 'POST', { versionId, frameIn: 30, frameOut: 31, text: '', voiceAssetId: voice.id })).value;

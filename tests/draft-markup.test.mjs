@@ -57,6 +57,9 @@ test('a file is only offered where one is needed', () => {
   const done = { status: 'completed', progress: 100, mediaUrl: '/media/made' };
   assert.match(markup('VideoExport', { version: step, clips: clips({ render: done }), disabled: false }), /href="\/media\/made\?download=1"/);
   assert.match(markup('VideoExport', { version: step, clips: clips({ render: done, renderStale: true }), disabled: false }), /MP4 만들기/);
+  const pending = markup('VideoExport', { version: step, clips: clips({ render: done, uploading: {} }), disabled: false });
+  assert.doesNotMatch(pending, /href=/, 'the previous download is hidden while auditioning a new clip');
+  assert.match(pending, /클립 추가 중/);
 });
 
 test('the AI dialog shows exactly what it would hand on and only offers a model that is connected', () => {

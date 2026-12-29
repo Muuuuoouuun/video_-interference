@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
-import { Copy, LoaderCircle, Scissors, Trash2 } from 'lucide-react';
+import { Copy, LoaderCircle, Play, Scissors, Square, Trash2 } from 'lucide-react';
 import { CLIP_POSITIONS, isInsert, placeRegion, regionPlacement, type ClipChange, type ClipPatch, type ClipPosition, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import type { ClipWorkspace } from '../useTimelineClips';
-import { MOD } from '../platform';
+import { ClipCompare } from './ClipCompare';
+import { ALT, MOD } from '../platform';
 import './TimelineClips.css';
 
 const FADES = [0, 15, 30, 60, 90, 150, 300];
@@ -31,6 +32,9 @@ function Fade({ label, value, disabled, onChange }: { label: string; value: numb
 interface Props {
   clips: ClipWorkspace;
   resolved: ResolvedClip[];
+  reviewing: boolean;
+  onCompare: (id: string | null) => void;
+  onReview: (clip: ResolvedClip) => void;
   /** The playhead on the joined timeline. */
   position: number;
   /** Width divided by height of the version's picture. */
@@ -42,7 +46,7 @@ interface Props {
 }
 
 /** One row under the lanes: the selected clip's settings, or what is laid over the version. */
-export function ClipBar({ clips, resolved, position, frameAspect, disabled, onDraft, onCommitDraft }: Props) {
+export function ClipBar({ clips, resolved, reviewing, onReview, onCompare, position, frameAspect, disabled, onDraft, onCommitDraft }: Props) {
   const selected = resolved.find(clip => clip.id === clips.selectedId), { uploading } = clips;
   const change = (patch: ClipPatch) => { if (selected) clips.onChange(selected.id, patch); }, preview = (patch: ClipPatch) => { if (selected) onDraft(selected.id, { patch, beside: null }); };
   const inserted = Boolean(selected && isInsert(selected)), inserts = resolved.filter(isInsert).length, laid = resolved.length - inserts;
@@ -56,6 +60,12 @@ export function ClipBar({ clips, resolved, position, frameAspect, disabled, onDr
     : selected ? <div className="vi-clip-settings" key={selected.id}>
       <strong className="vi-clip-title" title={selected.name}>{selected.name}</strong>
       <span className="vi-clip-actions">
+        <button type="button" className="vi-clip-review" disabled={disabled} aria-keyshortcuts="Alt+P" aria-pressed={reviewing}
+          onClick={event => { event.currentTarget.blur(); onReview(selected); }}
+          title={`클립 앞뒤 0.5초까지 듣고 원래 위치로 돌아옵니다. 긴 클립은 첫 5초만 재생합니다. (${ALT}+P)`}>
+          {reviewing ? <><Square size={12} fill="currentColor"/>돌아가기</> : <><Play size={12} fill="currentColor"/>앞뒤 재생</>}
+        </button>
+        {!inserted && <ClipCompare id={selected.id} audio={selected.kind === 'audio'} disabled={disabled} onCompare={onCompare}/>}
         <button type="button" disabled={disabled || !canSplit} onClick={() => clips.onSplit(selected.id, position)} aria-label="재생 위치에서 클립 나누기" title={canSplit ? '재생 위치에서 나누기 (S)' : '재생 위치를 클립 안쪽으로 옮기면 나눌 수 있습니다 (S)'}><Scissors size={14}/></button>
         <button type="button" disabled={disabled} onClick={() => clips.onDuplicate(selected.id, position)} aria-label={inserted ? '바로 뒤에 클립 복제' : '재생 위치에 클립 복제'} title={inserted ? '바로 뒤에 복제' : '재생 위치에 복제'}><Copy size={14}/></button>
         <button type="button" disabled={disabled} onClick={() => clips.onRemove(selected.id)} aria-label="클립 지우기" title={`지우기 (Delete) · ${MOD} + Z로 되돌리기`}><Trash2 size={14}/></button>
@@ -64,6 +74,12 @@ export function ClipBar({ clips, resolved, position, frameAspect, disabled, onDr
         <button type="button" disabled={disabled} aria-pressed={!inserted} onClick={() => { if (inserted) clips.onToggleInsert(selected.id); }} title="원래 장면 위에 덮습니다. 영상 길이는 그대로입니다.">덮기</button>
         <button type="button" disabled={disabled} aria-pressed={inserted} onClick={() => { if (!inserted) clips.onToggleInsert(selected.id); }} title="장면 사이에 넣고 뒤 장면을 그만큼 밀어냅니다.">끼워 넣기</button>
       </span> : null}
+      {selected.kind === 'video' && <label className="vi-clip-field"><span>맞춤</span>
+        <select aria-label="영상 맞춤" value={selected.fit ?? 'contain'} disabled={disabled}
+          onChange={event => { change({ fit: event.target.value === 'cover' ? 'cover' : 'contain' }); event.currentTarget.blur(); }}>
+          <option value="cover">화면 채우기</option><option value="contain">전체 보이기</option>
+        </select>
+      </label>}
       {selected.hasAudio ? <Slider label="음량" value={selected.volume} disabled={disabled} onInput={volume => preview({ volume })} onCommit={onCommitDraft}/> : <span className="vi-clip-silent">소리 없는 영상</span>}
       {inserted ? null : <Slider label="원본 소리" value={selected.originalVolume} disabled={disabled} onInput={originalVolume => preview({ originalVolume })} onCommit={onCommitDraft}/>}
       {selected.hasAudio ? <><Fade label="서서히 켜기" value={selected.fadeIn} disabled={disabled} onChange={fadeIn => change({ fadeIn })}/><Fade label="서서히 끄기" value={selected.fadeOut} disabled={disabled} onChange={fadeOut => change({ fadeOut })}/></> : null}

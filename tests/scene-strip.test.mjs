@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stripTiles } from '../packages/core/scene-strip.mjs';
+import { stripTiles, stripViewport } from '../packages/core/scene-strip.mjs';
 import { wholeTimeline } from '../packages/core/live-version.mjs';
 
 const whole = frames => [{ frameIn: 0, frameOut: frames, start: 0 }];
@@ -12,6 +12,17 @@ const covers = (tiles, pieces) => {
     own.forEach((tile, index) => { if (index) assert.equal(tile.frameIn, own[index - 1].frameOut); assert.equal(tile.start - tile.frameIn, piece.start - piece.frameIn); });
   }
 };
+
+test('portrait thumbnails omit side padding and use more of the same sprite', () => {
+  const sprite = { cellWidth: 160, cellHeight: 90, frames: strip(1200, 48) };
+  const view = (width, height) => stripViewport({ width, height }, sprite);
+  assert.deepEqual(view(1080, 1920), { x: 56, y: 0, width: 48, height: 90, slots: 24 });
+  assert.deepEqual(view(1920, 1080), { x: 0, y: 0, width: 160, height: 90, slots: 12 });
+  assert.equal(view(1080, 1080).slots, 16);
+  assert.equal(view(2160, 1080).y, 6);
+  assert.equal(view(2, 1920).width, 2);
+  assert.equal(stripViewport({ width: 720, height: 1280 }, { ...sprite, frames: [0] }).slots, 1);
+});
 
 test('an untouched version shows its strip cell by cell', () => {
   const tiles = stripTiles({ timelineMap: wholeTimeline(1200), durationFrames: 1200, frames: strip(1200, 12), pieces: whole(1200) });

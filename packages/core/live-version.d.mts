@@ -3,8 +3,11 @@ export interface PlaybackRun { sourceIn: number; sourceOut: number; outputIn: nu
 export interface TimelineJoint { at: number; sourceIn: number; sourceOut: number }
 export function wholeTimeline(durationFrames: number): TimelineSegment[];
 export function fileTimeline(version: Pick<Version, 'live' | 'timelineMap' | 'durationFrames'>): TimelineSegment[];
+export function firstEndingAfter(segments: TimelineSegment[], frame: number, source?: boolean): number;
+export function sourceSegment(segments: TimelineSegment[], frame: number): TimelineSegment | undefined;
 export function segmentAt(timelineMap: TimelineSegment[], frame: number): TimelineSegment | undefined;
 export function shownSourceFrame(timelineMap: TimelineSegment[], frame: number): number | null;
+export function shownFrameInSegment(segment: TimelineSegment, frame: number): number;
 export function sourcePosition(timelineMap: TimelineSegment[], frame: number): number | null;
 export function outputPosition(segment: TimelineSegment, source: number): number;
 export function playbackRuns(timelineMap: TimelineSegment[]): PlaybackRun[];

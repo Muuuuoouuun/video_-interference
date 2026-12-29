@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ffmpegPath, ingest, renderVideo, run } from '../apps/worker/engine.mjs';
+import { ffmpegPath, ffprobePath, ingest, renderVideo, run } from '../apps/worker/engine.mjs';
 
 /** Ten blocks along the bottom spell each picture's number in binary, so a picture can be named after any conversion. */
 const NUMBERED = `geq=lum='if(gte(Y,140),if(mod(floor(N/pow(2,floor(X/32))),2),235,16),lum(X,Y))':cb='if(gte(Y,140),128,cb(X,Y))':cr='if(gte(Y,140),128,cr(X,Y))'`;
@@ -40,6 +40,13 @@ test('parts show the same picture at every frame as one run over the whole file'
   assert.ok(parts.diagnostics.parts >= 4, 'it was put together from parts'); assert.equal(whole.diagnostics.parts, undefined);
   const [left, right] = await Promise.all([numbers(join(folder, 'parts.mp4')), numbers(join(folder, 'whole.mp4'))]);
   assert.equal(left.length, parts.durationFrames); assert.ok(new Set(left).size > 150, 'the numbers can be read'); assert.deepEqual(left, right);
+  // Tiny parts can have a different reorder delay. Check both clocks, even on
+  // FFmpeg versions that mask a discontinuity when decoding at a constant rate.
+  const { packets } = JSON.parse(await run(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts,dts,duration', '-of', 'json', join(folder, 'parts.mp4')]));
+  const tick = packets[0].duration;
+  assert.equal(packets.length, parts.durationFrames);
+  assert.ok(tick > 0 && packets.every((p, i) => p.duration === tick && p.dts === packets[0].dts + i * tick));
+  assert.deepEqual(packets.map(p => p.pts).sort((a, b) => a - b), packets.map((_, i) => i * tick));
   // The review copy counts pictures the same way, so what was chosen on screen is what is cut.
   const proxy = await numbers(join(folder, 'proxy.mp4')); assert.deepEqual(left.slice(0, 90), proxy.slice(0, 90)); assert.deepEqual(left.slice(-90), proxy.slice(-90));
 }))); });
@@ -54,10 +61,57 @@ test('another export only encodes what changed, and nothing half written is kept
   const second = await make([op('cut', [[300, 330]]), op('cut', [[600, 610]])], 'second', { onProgress: share => seen.push(share) });
   assert.deepEqual([second.diagnostics.parts, second.diagnostics.encodedParts], [4, 1]); assert.ok(seen.length && seen.every((share, index) => share <= 1 && share >= (seen[index - 1] ?? 0)));
   assert.deepEqual(await numbers(join(folder, 'second.mp4')), [...(await numbers(join(folder, 'first.mp4'))).filter((_, frame) => frame < 570 || frame >= 580)]);
-  const same = await make([op('cut', [[300, 330]])], 'same'); assert.equal(same.diagnostics.encodedParts, 0); assert.deepEqual(await readFile(join(folder, 'same.mp4')), await readFile(join(folder, 'first.mp4')));
+  const same = await make([op('cut', [[300, 330]])], 'same');
+  assert.equal(same.diagnostics.encodedParts, 0); assert.equal(same.diagnostics.reusedMovie, true);
+  const original = await readFile(join(folder, 'first.mp4'));
+  assert.deepEqual(await readFile(join(folder, 'same.mp4')), original);
+  await writeFile(join(folder, 'same.mp4'), 'broken');
+  assert.deepEqual(await readFile(join(folder, 'first.mp4')), original, 'snapshots are independent');
+  const repaired = await make([op('cut', [[300, 330]])], 'repaired');
+  assert.equal(repaired.diagnostics.reusedMovie, false, 'a changed export cannot be a cache hit');
+  assert.deepEqual(await readFile(join(folder, 'repaired.mp4')), original);
+  const audioOnly = await make([op('cut', [[300, 330]]), op('audio', [[124, 145]], { volume: 0.2 })], 'audioOnly');
+  assert.equal(audioOnly.diagnostics.encodedParts, 0, 'volume edits reuse every picture');
+  assert.equal(audioOnly.diagnostics.reusedMovie, false, 'a changed soundtrack is mixed again');
   // What an interrupted run left behind goes with the next export.
   const stale = join(jobs, 'movie-parts', `${'0'.repeat(64)}.mp4.x.tmp`); await writeFile(stale, 'x'); await utimes(stale, 1, 1);
   await make([op('cut', [[300, 330]])], 'tidy'); assert.ok(!(await kept()).some(name => name.endsWith('.tmp')));
+});
+
+test('vertical Full HD preserves every numbered frame across copied GOPs and a freshly encoded caption', { timeout: 60_000 }, async () => {
+  const folder = at('short'); await mkdir(folder);
+  const sourcePath = join(folder, 'source.mp4'), previewPath = join(folder, 'review.mp4'), file = { sourcePath, previewPath };
+  await run(ffmpegPath, ['-v', 'error', '-i', at('long.mp4'), '-vf', 'scale=1080:1920:flags=neighbor', '-frames:v', '497',
+    '-an', '-c:v', 'libx264', '-threads', '4', '-preset', 'ultrafast', '-g', '60', sourcePath]);
+  const info = await ingest(sourcePath, previewPath, join(folder, 'thumb.jpg'), { onReview: review => { file.review = review; } });
+  assert.deepEqual([info.width, info.height, info.durationFrames], [1080, 1920, 497]);
+  const caption = op('subtitle', [[201, 241]], { text: '결합', kind: 'text' }, { x: 0.1, y: 0.05, w: 0.4, h: 0.1 });
+  const make = async (name, cut = false) => {
+    const outputPath = join(folder, name + '.mp4');
+    const result = await renderVideo({ asset: { ...info, id: 'source' }, sourcePath, files: { source: file },
+      ops: cut ? [op('cut', [[90, 150]])] : [caption], outputPath, workingDirectory: join(folder, 'jobs', name) });
+    const expected = Array.from({ length: 497 }, (_, index) => index).filter(frame => !cut || frame < 90 || frame >= 150);
+    assert.deepEqual(await numbers(outputPath), expected);
+    const { packets } = JSON.parse(await run(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts,dts,duration', '-of', 'json', outputPath]));
+    const tick = packets[0].duration;
+    assert.equal(packets.length, expected.length);
+    assert.ok(packets.every((p, i) => p.duration === tick && p.dts === packets[0].dts + i * tick));
+    assert.deepEqual(packets.map(p => p.pts).sort((a, b) => a - b), packets.map((_, i) => i * tick));
+    return result.diagnostics;
+  };
+  const first = await make('first');
+  if (first.videoEncoder === 'h264_nvenc' && !process.env.VI_PROXY_PRESET) {
+    assert.ok(file.review, 'the verified encoder supplied complete groups');
+    assert.equal(first.copiedFrames + first.encodedFrames, 497);
+    assert.equal(first.encodedFrames, 60);
+    const cut = await make('cut', true);
+    assert.equal(cut.encodedFrames, 0);
+    assert.ok(cut.copiedFrames >= 180);
+    await utimes(previewPath, 1, 1);
+    const changed = await make('changed');
+    assert.equal(changed.copiedFrames, 0, 'a changed review file is never trusted');
+    assert.equal(changed.reusedMovie, false);
+  } else assert.equal(first.copiedFrames, 0);
 });
 
 test('an original without an exact index is written in one run', { timeout: 60_000 }, async () => {

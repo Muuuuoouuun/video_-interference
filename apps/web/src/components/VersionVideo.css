@@ -1,4 +1,5 @@
-.vi-version-video { position: absolute; cursor: pointer; }
+/* The version's captions belong below clips, just like the final MP4. */
+.vi-version-video { position: absolute; isolation: isolate; cursor: pointer; }
 .vi-version-video > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
 /* Two elements take turns at a cut. The next one is drawn, too faint to see: browsers keep an old picture for a hidden video and would flash it. */
 .vi-version-video > video[data-front="false"] { visibility: hidden; }

@@ -291,7 +291,7 @@ test('symlinked output directory is rejected before network call', async t => {
   const f = await fixture(t);
   const target = join(f.storageRoot, 'target-dir');
   await mkdir(target);
-  await symlink(target, join(f.storageRoot, 'vertex-videos'));
+  await symlink(target, join(f.storageRoot, 'vertex-videos'), process.platform === 'win32' ? 'junction' : 'dir');
 
   let networkCalls = 0;
   await assert.rejects(

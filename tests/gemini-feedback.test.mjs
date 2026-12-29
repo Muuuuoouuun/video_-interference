@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, rename, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import sharp from 'sharp';
@@ -196,7 +196,14 @@ test('Gemini preparation verifies portable paths, inventory hashes, image type a
   await assert.rejects(prepareGeminiFeedback(f.manifestPath), errorCode('INVALID_FEEDBACK_BUNDLE'));
   Object.assign(f.manifest, structuredClone(original)); await f.save();
   const outside = await mkdtemp(join(tmpdir(), 'gemini-outside-')); t.after(() => rm(outside, { recursive: true, force: true }));
-  const outsideImage = join(outside, 'still.jpg'); await writeFile(outsideImage, f.jpeg); await rm(scenePath); await symlink(outsideImage, scenePath);
+  if (process.platform === 'win32') {
+    // A junction exercises the same realpath escape without administrator privileges.
+    await writeFile(scenePath, f.jpeg);
+    await rename(dirname(scenePath), join(outside, 'scenes'));
+    await symlink(join(outside, 'scenes'), dirname(scenePath), 'junction');
+  } else {
+    const outsideImage = join(outside, 'still.jpg'); await writeFile(outsideImage, f.jpeg); await rm(scenePath); await symlink(outsideImage, scenePath);
+  }
   await assert.rejects(prepareGeminiFeedback(f.manifestPath), error => error.code === 'INVALID_FEEDBACK_BUNDLE' && !error.message.includes(outside));
 });
 

@@ -1,11 +1,12 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react';
 import { seekFrameAtPointer, timelineSeekKey } from '../../../../packages/core/timeline-seek.mjs';
 import type { axisLabels } from '../timelineAxis';
+import { focusLabels, useTimelineFocus } from './useTimelineFocus';
 import './TimelineSeekSurface.css';
 
 /** Everything here is in joined timeline frames; `label` turns one into the time to show. */
-interface Props { compact?: boolean; children: ReactNode; durationFrames: number; frame: number; disabled: boolean; labels: ReturnType<typeof axisLabels>; label: (frame: number) => string; onSeek: (frame: number) => void }
+interface Props { compact?: boolean; focused?: boolean; children: ReactNode; durationFrames: number; frame: number; disabled: boolean; labels: ReturnType<typeof axisLabels>; label: (frame: number) => string; onSeek: (frame: number) => void; seekLabel?: string }
 interface SeekDrag { pointerId: number; target: HTMLDivElement; bounds: DOMRect; latestX: number; lastFrame: number | null }
 interface Preview { frame: number; x: number; labelX: number }
 /** Half the widest hover label, so it stays inside the timeline at both ends. */
@@ -14,7 +15,9 @@ const interactive = 'button, input, textarea, select, a, summary, [contenteditab
 const isControl = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest(interactive));
 
 /** Hover and scrub updates are local; the app receives only distinct requested frames. */
-export function TimelineSeekSurface({ compact = false, children, durationFrames, frame, disabled, labels, label, onSeek }: Props) {
+export function TimelineSeekSurface({ compact = false, focused = false, children, durationFrames, frame, disabled, labels, label, onSeek, seekLabel = '재생 위치' }: Props) {
+  const { viewport, firstSecond, style, readScroll } = useTimelineFocus(focused, durationFrames, frame);
+  const ticks = useMemo(() => focused ? focusLabels(firstSecond, durationFrames, label) : labels, [focused, firstSecond, durationFrames, label, labels]);
   const rootRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<SeekDrag | null>(null);
@@ -42,10 +45,12 @@ export function TimelineSeekSurface({ compact = false, children, durationFrames,
     const next = seekFrameAtPointer(clientX, bounds.left, bounds.width, actions.durationFrames);
     if (next === null) return;
     const x = next / actions.durationFrames * bounds.width;
-    const labelX = Math.max(Math.min(LABEL_REACH, bounds.width / 2), Math.min(bounds.width - LABEL_REACH, x));
+    const window = focused ? viewport.current : null;
+    const left = window?.scrollLeft ?? 0, width = window?.clientWidth ?? bounds.width;
+    const labelX = Math.max(left + Math.min(LABEL_REACH, width / 2), Math.min(left + width - LABEL_REACH, x));
     setPreview(previous => previous?.frame === next && previous.x === x && previous.labelX === labelX ? previous : { frame: next, x, labelX });
     if (drag && drag.lastFrame !== next) { drag.lastFrame = next; actions.onSeek(next); }
-  }, []);
+  }, [focused, viewport]);
   const schedule = useCallback(() => {
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
@@ -92,7 +97,7 @@ export function TimelineSeekSurface({ compact = false, children, durationFrames,
       cancel(false);
     };
   }, [cancel]);
-  useLayoutEffect(() => { cancel(); }, [disabled, durationFrames, compact, cancel]);
+  useLayoutEffect(() => { cancel(); }, [disabled, durationFrames, compact, focused, cancel]);
 
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (disabled || event.button !== 0 || dragRef.current || isControl(event.target)) return;
@@ -133,16 +138,18 @@ export function TimelineSeekSurface({ compact = false, children, durationFrames,
     onSeek(next);
   }
 
-  return <div className="vi-timeline-seek-surface" ref={rootRef} role="group" aria-label="영상 시간축 탐색" data-disabled={disabled} data-compact={compact}
+  return <div className="vi-timeline-window" ref={viewport} data-focused={focused} onScroll={focused ? readScroll : undefined}>
+  <div className="vi-timeline-seek-surface" ref={rootRef} role="group" aria-label="영상 시간축 탐색" data-disabled={disabled} data-compact={compact} style={style}
     onPointerDown={begin} onPointerMove={move} onPointerUp={event => finish(event, true)} onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)}
     onPointerOver={event => { if (!dragRef.current && isControl(event.target)) { clearPending(); setPreview(null); } }}
     onPointerLeave={() => { if (!dragRef.current) { clearPending(); setPreview(null); } }}>
-    <div className="vi-timeline-ruler" ref={rulerRef} role="slider" data-timeline-seek-control tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-label="재생 위치" aria-orientation="horizontal"
+    <div className="vi-timeline-ruler" ref={rulerRef} role="slider" data-timeline-seek-control tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-label={seekLabel} aria-orientation="horizontal"
       aria-valuemin={0} aria-valuemax={Math.max(0, durationFrames - 1)} aria-valuenow={frame} aria-valuetext={label(frame)} onKeyDown={seekWithKey}
       title="클릭·드래그로 이동 · ← → 프레임 · Shift: 1초 · Home / End: 처음 / 끝 · PageUp / Down: 5초">
-      {labels.map(item => <span aria-hidden="true" key={item.key} style={{ left: item.left, transform: item.transform }}>{item.text}</span>)}
+      {ticks.map(item => <span aria-hidden="true" key={item.key} style={{ left: item.left, transform: item.transform }}>{item.text}</span>)}
     </div>
     {children}
     {preview && !disabled ? <div className="vi-timeline-hover" aria-hidden="true"><span className="vi-timeline-hover-line" style={{ left: preview.x }}/><span className="vi-timeline-hover-time" style={{ left: preview.labelX }}>{label(preview.frame)}</span></div> : null}
+  </div>
   </div>;
 }

@@ -91,7 +91,7 @@ await test('underreported video duration does not drop the final frame, with or 
   await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', source, '-map', '0:v:0', '-an', '-c:v', 'copy', silent]);
   // Keep the native decoder and actual frames; simulate ffprobe versions/MOV
   // metadata that report the final frame PTS (89/30), not its end time (90/30).
-  const fakeProbe = join(work, 'ffprobe-underreported');
+  const fakeProbe = join(work, 'ffprobe-underreported.cjs');
   await writeFile(fakeProbe, `#!${process.execPath}\nconst { execFileSync } = require('node:child_process');\nconst args = process.argv.slice(2);\nconst result = JSON.parse(execFileSync(process.env.VI_TEST_REAL_FFPROBE, args, { encoding: 'utf8' }));\nif (args.at(-1) === process.env.VI_TEST_SOURCE) result.streams.find(s => s.codec_type === 'video').duration = String(89 / 30);\nprocess.stdout.write(JSON.stringify(result));\n`, { mode: 0o700 });
   const childScript = `import { ingest } from './apps/worker/engine.mjs'; const [source, proxy, thumb] = process.argv.slice(1); console.log(JSON.stringify(await ingest(source, proxy, thumb)));`;
   for (const [name, input] of [['audio', source], ['silent', silent]]) {

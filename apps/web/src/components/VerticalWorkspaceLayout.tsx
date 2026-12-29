@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from 'react';
-import { decodeTimelineHeight, resolveTimelineHeight, resizeTimelineHeight, timelineHeightLimits, TIMELINE_HEIGHT_DEFAULT } from '../../../../packages/core/vertical-layout.mjs';
+import { decodeTimelineHeight, resolveTimelineHeight, resizeTimelineHeight, timelineHeightLimits, TIMELINE_HEIGHT_DEFAULT, TIMELINE_HEIGHT_MIN, VIEWER_MIN_HEIGHT } from '../../../../packages/core/vertical-layout.mjs';
 import './VerticalWorkspaceLayout.css';
 
 const STORAGE_KEY = 'interference.timeline-height.v1';
@@ -22,25 +22,45 @@ interface Gesture {
 }
 interface Props {
   viewer: ReactNode; children: ReactNode; compact: boolean; simple?: boolean;
+  shorts?: boolean;
   /** Room for rows that come and go, such as laid clips. Added to the chosen height and never saved with it. */
   extraHeight?: number;
 }
 
 /** Local sizing state keeps video, drawings and dock inputs mounted throughout a gesture. */
-export function VerticalWorkspaceLayout({ viewer, children, compact, simple = false, extraHeight = 0 }: Props) {
+export function VerticalWorkspaceLayout({ viewer, children, compact, simple = false, extraHeight = 0, shorts = false }: Props) {
   const [preferred, setPreferred] = useState(readHeight);
   const preferredRef = useRef(preferred);
   const [availableHeight, setAvailableHeight] = useState<number | null>(null);
+  const [toolbarHeight, setToolbarHeight] = useState(34);
   const [dragging, setDragging] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<Gesture | null>(null);
   const rafRef = useRef<number | null>(null);
   const keyboardPending = useRef(false);
   const dockId = useId();
-  const extra = compact ? 0 : extraHeight, budget = Math.max(0, (availableHeight ?? NaN) - extra);
+  // The two regions share their existing nodes in both layouts. In Shorts the grid
+  // itself supplies the height and the upper right cell needs room for the composer.
+  const reserved = shorts ? 100 : 0;
+  // In the narrower right column, a second row of drawing tools is sometimes
+  // needed. Return those pixels to comments when it closes.
+  const roomForRows = (availableHeight ?? Infinity) - VIEWER_MIN_HEIGHT - reserved - TIMELINE_HEIGHT_MIN;
+  const extra = compact ? 0 : shorts ? Math.min(toolbarHeight + 4 + extraHeight, Math.max(0, roomForRows)) : extraHeight;
+  const budget = Math.max(0, (availableHeight ?? NaN) - extra - reserved);
   const height = simple && !compact ? Math.min(160 + extra, availableHeight ?? 160 + extra) : resolveTimelineHeight(preferred, budget, compact) + extra;
   const limits = timelineHeightLimits(budget);
   const adjustable = !compact && !simple && limits.max > limits.min;
+
+  useLayoutEffect(() => {
+    if (!shorts || compact) return;
+    const toolbar = rootRef.current?.querySelector<HTMLElement>('.vi-review-toolbar');
+    if (!toolbar) return;
+    const measure = () => setToolbarHeight(toolbar.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [shorts, compact]);
 
   const updateHeight = useCallback((next: number) => {
     preferredRef.current = next;
@@ -66,7 +86,7 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
   }, [updateHeight]);
 
   useLayoutEffect(() => {
-    const root = rootRef.current;
+    const root = shorts ? rootRef.current?.closest('.editor-layout') : rootRef.current;
     if (!root) return;
     let measuredWidth = root.clientWidth, measuredHeight = root.clientHeight;
     setAvailableHeight(measuredHeight);
@@ -106,12 +126,12 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
       document.body.classList.remove('vi-timeline-resizing');
       flushKeyboard();
     };
-  }, [finishGesture, flushKeyboard]);
+  }, [finishGesture, flushKeyboard, shorts]);
   useLayoutEffect(() => { finishGesture(false); flushKeyboard(); }, [compact, simple, finishGesture, flushKeyboard]);
 
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || gestureRef.current || !adjustable) return;
-    const measured = (rootRef.current?.clientHeight ?? 0) - extra;
+    const measured = budget;
     if (measured <= 0 || timelineHeightLimits(measured).max <= timelineHeightLimits(measured).min) return;
     event.preventDefault(); event.stopPropagation(); flushKeyboard();
     event.currentTarget.focus({ preventScroll: true });
@@ -149,14 +169,14 @@ export function VerticalWorkspaceLayout({ viewer, children, compact, simple = fa
     if (event.key === 'Enter') { if (!event.repeat) reset(); return; }
     const delta = event.key === 'Home' ? 100000 : event.key === 'End' ? -100000
       : (event.key === 'ArrowUp' ? -1 : 1) * (event.shiftKey ? 40 : 10);
-    updateHeight(resizeTimelineHeight(preferredRef.current, delta, (rootRef.current?.clientHeight ?? availableHeight ?? 0) - extra));
+    updateHeight(resizeTimelineHeight(preferredRef.current, delta, budget));
     keyboardPending.current = true;
   }
 
   return <div className="vi-vertical-workspace" ref={rootRef} data-compact={compact}
     style={{ '--vi-timeline-height': `${height}px` } as CSSProperties}>
     <div className="vi-viewer-region">{viewer}</div>
-    {!compact && !simple ? <div className="vi-vertical-resize-handle" role="separator" tabIndex={adjustable ? 0 : -1} aria-disabled={!adjustable} aria-label="영상과 타임라인 높이 조절" aria-orientation="horizontal"
+    {!compact && !simple ? <div className="vi-vertical-resize-handle" role="separator" tabIndex={adjustable ? 0 : -1} aria-disabled={!adjustable} aria-label={shorts ? '댓글과 타임라인 높이 조절' : '영상과 타임라인 높이 조절'} aria-orientation="horizontal"
       aria-controls={dockId} aria-valuemin={limits.min + extra} aria-valuemax={limits.max + extra} aria-valuenow={height} aria-valuetext={`타임라인 ${Math.round(height)}픽셀`}
       title="위아래로 드래그 · ↑ ↓ 10px · Shift 40px · Home 최소 / End 최대 · 더블클릭/Enter 기본 높이 · Esc 드래그 취소"
       data-active={dragging} onPointerDown={begin} onPointerMove={move} onPointerUp={event => end(event, true)} onPointerCancel={event => end(event, false)} onLostPointerCapture={event => end(event, false)}
