@@ -5,6 +5,7 @@ import { ffmpegPath, run } from './engine.mjs';
 import { extractVersionFrames } from './version-picture.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
+import { readRemark } from '../../packages/core/remark.mjs';
 import { interpretVertex } from './vertex-interpreter.mjs';
 
 export const interpreterMode = () => {
@@ -55,10 +56,14 @@ function createOp(comment, type, params, aiNote, region) {
 
 const hasNegation = text => /(?:하지|넣지|입히지)\s*(?:마|말|않)|말고|말아|아니고|\bdon['’]?t\b|\bdo\s+not\b|\binstead\s+of\b/i.test(text);
 const explicitDrawingInsert = text => !hasNegation(text) && /그림|도형|드로잉|화살표|\bdrawing\b|\bshapes?\b/i.test(text) && /영상|본편|\bvideo\b/i.test(text) && /넣|삽입|입히|추가|\binsert\b|\bburn\b|\boverlay\b/i.test(text);
+/** "무음 제거" means the pauses, not the whole stretch and not its sound. */
+const PAUSES = /(?:무음|침묵|공백|정적)\s*(?:구간|부분)?(?:들)?\s*(?:을|를|은|는|만|도)?\s*(?:다|전부|모두|좀)?\s*(?:제거|삭제|잘라|자르|컷|빼|없애)[가-힣]*/g;
+const pausesQuestion = '쉬는 부분만 자르려면 타임라인의 ‘무음 자르기’를 눌러 주세요. 자를 곳을 먼저 보여 드립니다.';
 const multipleDrawingFramesQuestion = '여러 장면의 그림은 정적 그래픽으로 함께 삽입할 수 없습니다. 한 장면의 그림을 선택해 새 요청에 복사한 뒤 삽입해 주세요.';
 
 export function interpretLocal(comment, attachments) {
-  const history = instructionTexts(comment), text = history.join('\n'), ops = [], questions = [];
+  const history = instructionTexts(comment), ops = [], questions = [];
+  let text = history.join('\n');
   if (hasNegation(text)) {
     return { ops: [], mode: 'local-rules', clarification: '부정하거나 정정한 표현이 있습니다. 실행할 요청만 따로 적어 주세요. 예: “자막: 배움이 이어지는 순간”.' };
   }
@@ -78,9 +83,12 @@ export function interpretLocal(comment, attachments) {
     return { ops: [createOp(comment, 'overlay', { kind: 'drawing', drawings: structuredClone(drawings) }, '그린 그림과 도형을 색상·선 두께·투명도 그대로 선택 구간의 영상에 넣습니다.')], mode: 'local-rules' };
   }
   const region = comment.drawings.find(drawing => drawing.region)?.region;
+  // A remark that is one plain command is taken by its exact words. The looser rules below are for longer texts.
+  const plain = history.length === 1 ? readRemark(text) : null, asks = (type, words) => plain?.sure ? plain.edit.type === type : words.test(text);
+  if (plain?.edit.type === 'pauses' || text.search(PAUSES) >= 0) { questions.push(pausesQuestion); text = text.replace(PAUSES, ' '); }
   const add = (type, params, note) => ops.push(createOp(comment, type, params, note, ['subtitle', 'overlay'].includes(type) ? region : undefined));
-  if (/삭제|제거|잘라\s*내|날려|\bcut\b/i.test(text)) add('cut', {}, '선택한 구간을 삭제하고 앞뒤 영상을 연결합니다.');
-  if (/이\s*구간만|선택\s*구간만|남겨|\btrim\b|구간\s*유지/i.test(text)) add('trim', {}, '선택한 구간만 남깁니다.');
+  if (asks('cut', /삭제|제거|잘라\s*내|날려|\bcut\b/i)) add('cut', {}, '선택한 구간을 삭제하고 앞뒤 영상을 연결합니다.');
+  if (asks('trim', /이\s*구간만|선택\s*구간만|남겨|\btrim\b|구간\s*유지/i)) add('trim', {}, '선택한 구간만 남깁니다.');
   if (/배속|빨리|빠르게|\bspeed\b|\d(?:\.\d+)?\s*[x×]/i.test(text)) {
     const factor = factors[0];
     if (factor && factor >= 0.25 && factor <= 4) add('speed', { factor }, `선택 구간을 원본 속도 기준 ${factor}배속으로 재생합니다. 음성 길이도 함께 조절합니다.`);
@@ -91,11 +99,11 @@ export function interpretLocal(comment, attachments) {
     if (content) add('subtitle', { text: content.slice(0, 300), kind: 'text' }, `선택 구간에 “${content.slice(0, 80)}” 자막을 표시합니다.`);
     else questions.push('표시할 자막 문구를 따옴표로 적어 주세요. 전체 영상 자동 받아쓰기는 아직 연결되지 않았습니다.');
   }
-  if (/무음|음량|볼륨|\baudio\b|\bvolume\b|bgm/i.test(text)) {
+  if (asks('audio', /무음|음량|볼륨|\baudio\b|\bvolume\b|bgm/i)) {
     if (/bgm|배경\s*음악/i.test(text)) questions.push('현재는 영상의 전체 오디오 음량을 조절합니다. 배경 음악만 분리해서 조절하는 기능은 후속 범위입니다.');
     else {
       const percent = text.match(/(\d+(?:\.\d+)?)\s*%/);
-      const volume = /무음|mute/i.test(text) ? 0 : percent ? Number(percent[1]) / 100 : undefined;
+      const volume = plain?.sure ? plain.edit.volume : /무음|mute/i.test(text) ? 0 : percent ? Number(percent[1]) / 100 : undefined;
       if (Number.isFinite(volume) && volume >= 0 && volume <= 2) add('audio', { volume }, `선택 구간의 전체 오디오 음량을 ${Math.round(volume * 100)}%로 조절합니다.`);
       else questions.push('원하는 음량을 0~200%로 적어 주세요. “무음”도 가능합니다.');
     }
