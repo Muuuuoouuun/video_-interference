@@ -15,13 +15,27 @@ export interface Asset { id: string; name: string; durationFrames: number; fps: 
 /** Local automatic speech-to-text the user started explicitly. It can be wrong; the audio stays the source. */
 export interface AttachmentTranscript { source: 'asr'; engine: string; model?: string; language?: string; text: string; segments: { startMs: number; endMs: number; text: string }[]; createdAt: string }
 export interface Attachment { id: string; name: string; role: 'reference' | 'insert' | 'voice'; mimeType: string; mediaUrl: string; createdAt: string; transcript?: AttachmentTranscript }
-export interface Version { id: string; assetId: string; number: number; parentVersionId: string | null; durationFrames: number; mediaUrl: string; thumbnailUrl: string; opIds: string[]; appliedOpIds?: string[]; timelineMap: TimelineSegment[]; createdAt: string; status: 'ready' | 'rendering' | 'failed'; label: string }
+export interface Version { id: string; assetId: string; number: number; parentVersionId: string | null; durationFrames: number; mediaUrl: string; thumbnailUrl: string; opIds: string[]; appliedOpIds?: string[]; timelineMap: TimelineSegment[]; createdAt: string; status: 'ready' | 'rendering' | 'failed'; label: string;
+  /** Played from the original's review copy through `timelineMap`; no file was rendered for it. */ live?: true; draftId?: string; graphics?: VersionGraphic[]; /** Only on the step a draft shows now. */ edits?: DraftEdit[] }
+/** A caption or picture laid over a live version: exactly the image the exported MP4 gets, placed in its pixels. */
+export interface VersionGraphic { id: string; opId: string; url: string; x: number; y: number; w: number; h: number; ranges: SourceRange[] }
+/** One draft (시안): a chain of immutable live versions. Undo and redo move `head`; `baseVersionId` is what it started from. */
+export interface Draft { id: string; number: number; label: string; baseVersionId: string; steps: string[]; head: number; createdAt: string; updatedAt: string; proposal?: DraftProposal; deletedAt?: string }
+/** A draft that came from an edit plan. Until a person accepts it, it only plays; no file is made from it. */
+export interface DraftProposal { title: string; editCount: number; createdAt: string; acceptedAt?: string }
+/** One edit of a live version, for the list to look through, change and take back. `key` stays while its values change. */
+export interface DraftEdit { id: string; key: string; type: OpType; params: EditOp['params']; region?: Region; commentId?: string; ranges: SourceRange[]; at: number; sourceRanges: SourceRange[]; by: 'user' | 'request' | 'plan'; why?: string }
+/** `ranges` are places in the version being edited. */
+export interface EditInput { type: 'cut' | 'trim' | 'speed' | 'audio' | 'subtitle'; ranges: SourceRange[]; factor?: number; volume?: number; text?: string; color?: string; region?: Region; why?: string; commentId?: string }
+export interface EditChange { id: string; factor?: number; volume?: number; text?: string; color?: string; region?: Region; /** Places in the original, which stay valid whatever else is edited. */ sourceRanges?: SourceRange[] }
+export interface EditRequest { versionId: string; add?: EditInput[]; change?: EditChange[]; remove?: string[]; /** Approved requests to apply. */ opIds?: string[]; /** Start another draft from here instead of continuing this one. */ newDraft?: boolean; label?: string }
+export interface DraftPatch { head?: number; label?: string; deleted?: boolean; accepted?: true }
 export interface LayerChange { action: 'replace' | 'remove'; targetLayerId: string; targetOpId: string }
 export interface CommentSupplement { id: string; text: string; createdAt: string }
 export type FeedbackCategory = 'video' | 'subtitle' | 'audio' | 'effect';
 export interface CommentRevision { id: string; text: string; sceneDescription?: string; editedAt: string }
 export interface Comment { id: string; versionId: string; frameIn: number; frameOut: number; contextFrame?: number; kind?: 'request' | 'note'; category?: FeedbackCategory; layerChange?: LayerChange; sceneDescription?: string; text: string; supplements?: CommentSupplement[]; revisions?: CommentRevision[]; drawings: Drawing[]; attachmentIds: string[]; voiceAssetId?: string; status: CommentStatus; createdAt: string; updatedAt?: string; deletedAt?: string; clarification?: string; sourceRanges: SourceRange[] }
-export interface EditOp { id: string; layerId?: string; layerChange?: LayerChange; commentId: string; versionId: string; type: OpType; frameIn: number; frameOut: number; sourceRanges: SourceRange[]; region?: Region; params: { factor?: number; text?: string; assetRef?: string; volume?: number; kind?: 'text' | 'image' | 'box' | 'drawing'; color?: string; drawings?: Drawing[] }; status: OpStatus; aiNote: string; createdAt: string; interpreter: 'local-rules' | 'anthropic' | 'vertex' | 'manual' }
+export interface EditOp { id: string; layerId?: string; layerChange?: LayerChange; /** Empty for an edit made directly on a draft. */ commentId: string; versionId: string; type: OpType; frameIn: number; frameOut: number; sourceRanges: SourceRange[]; region?: Region; params: { factor?: number; text?: string; assetRef?: string; volume?: number; kind?: 'text' | 'image' | 'box' | 'drawing'; color?: string; drawings?: Drawing[] }; status: OpStatus; aiNote: string; createdAt: string; interpreter: 'local-rules' | 'anthropic' | 'vertex' | 'manual' | 'plan' }
 /** A plain review bookmark on one version; not feedback and not exported. */
 export interface ReviewMarker { id: string; versionId: string; frame: number; createdAt: string }
 /** One uploaded music or video file. `prepared` says whether the file plays as uploaded or needed a local copy the browser can play. */
@@ -33,7 +47,7 @@ export interface TimelineClip { id: string; mediaId: string; versionId: string; 
 export interface ClipRender { id: string; versionId: string; versionNumber: number; signature: string; mode: 'audio' | 'video'; status: 'running' | 'completed' | 'failed' | 'canceled'; progress: number; mediaUrl?: string; error?: string; createdAt: string; completedAt?: string }
 export interface RenderJob { id: string; versionId: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'canceled'; progress: number; cancelRequested?: boolean; error?: string; createdAt: string; completedAt?: string }
 export interface Capabilities { ffmpeg: boolean; interpreter: 'local-rules' | 'anthropic' | 'vertex'; interpreterLabel: string; transcription: boolean; maxDurationSeconds: number; fps: 30; supportedOps: OpType[] }
-export interface AppState { project: Project; asset: Asset; versions: Version[]; comments: Comment[]; deletedComments?: Comment[]; ops: EditOp[]; jobs: RenderJob[]; attachments: Attachment[]; markers: ReviewMarker[]; clipMedia: ClipMedia[]; clips: TimelineClip[]; clipRevision: number; clipRender: ClipRender | null; capabilities: Capabilities }
+export interface AppState { project: Project; asset: Asset; versions: Version[]; drafts: Draft[]; comments: Comment[]; deletedComments?: Comment[]; ops: EditOp[]; jobs: RenderJob[]; attachments: Attachment[]; markers: ReviewMarker[]; clipMedia: ClipMedia[]; clips: TimelineClip[]; clipRevision: number; clipRender: ClipRender | null; capabilities: Capabilities }
 export interface EmptyState { empty: true; capabilities: Capabilities }
 export type BootstrapState = AppState | EmptyState;
 export interface CreateComment { versionId: string; frameIn: number; frameOut?: number; contextFrame?: number; kind?: 'request' | 'note'; category?: FeedbackCategory; sceneDescription?: string; text: string; drawings?: Drawing[]; attachmentIds?: string[]; voiceAssetId?: string }

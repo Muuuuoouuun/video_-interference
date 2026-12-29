@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { ffmpegPath, run } from './engine.mjs';
 import { sampleFilmstripFrames } from './filmstrip.mjs';
-import { extractCanonicalFrames } from './canonical-frames.mjs';
+import { placeOf, timelineJoints } from '../../packages/core/live-version.mjs';
+import { extractVersionFrames, pictureKey } from './version-picture.mjs';
 import { mapLimit, mediaConcurrency } from './parallel.mjs';
 import { SHOT_THRESHOLD, parseSceneScores, sceneScoreFilter } from './scene-scores.mjs';
 
@@ -47,11 +48,19 @@ async function readSceneCuts(path, durationFrames) {
   } catch (error) { if (['EACCES', 'EPERM'].includes(error.code)) throw error; return null; }
 }
 
-async function identity({ versionId, videoPath, durationFrames, directory }) {
+async function identity({ versionId, picture, durationFrames, sourceDurationFrames, directory }) {
   if (typeof versionId !== 'string' || !/^[\w-]+$/.test(versionId)) throw failure('영상 개요의 버전 식별자가 유효하지 않습니다.');
-  const frames = sampleFilmstripFrames(durationFrames), source = await videoStat(videoPath);
-  const cacheKey = createHash('sha256').update(JSON.stringify({ renderer: RENDERER, threshold: SHOT_THRESHOLD, versionId, durationFrames, path: resolve(videoPath), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs })).digest('hex');
-  return { versionId, durationFrames, frames, cacheKey, imagePath: join(directory, `${cacheKey}.jpg`), manifestPath: join(directory, `${cacheKey}.json`), cutsPath: cutsPathFor(directory, videoPath, source, durationFrames) };
+  const frames = sampleFilmstripFrames(durationFrames), source = await videoStat(picture.path);
+  const cacheKey = createHash('sha256').update(JSON.stringify({ renderer: RENDERER, threshold: SHOT_THRESHOLD, versionId, durationFrames, path: resolve(picture.path), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs, ...(picture.timelineMap ? { edits: pictureKey(picture) } : {}) })).digest('hex');
+  // The cuts of a live version are measured on the whole review copy it plays.
+  const measuredFrames = picture.timelineMap ? sourceDurationFrames : durationFrames;
+  return { versionId, durationFrames, measuredFrames, frames, cacheKey, imagePath: join(directory, `${cacheKey}.jpg`), manifestPath: join(directory, `${cacheKey}.json`), cutsPath: cutsPathFor(directory, picture.path, source, measuredFrames) };
+}
+
+/** Scene changes of the original where they are after editing, plus the places where a scene was taken out. */
+function editedCuts(cuts, timelineMap, sourceFrames) {
+  const end = timelineMap.at(-1).outputOut, inside = cuts.filter(cut => timelineMap.some(segment => cut > segment.sourceIn && cut < segment.sourceOut)).map(cut => placeOf(timelineMap, cut));
+  return [...new Set([...inside, ...timelineJoints(timelineMap, sourceFrames).map(joint => joint.at)])].filter(frame => frame > 0 && frame < end).sort((left, right) => left - right);
 }
 
 function layout(frames) {
@@ -62,10 +71,10 @@ function layout(frames) {
  * A 4-column overview grid from short exact seeks, plus estimated scene cuts. Cuts measured during import or render
  * are reused; otherwise one scene-only decode runs beside the grid extraction. Results are cached per version file.
  */
-export async function prepareVersionOverview(options) {
-  const { videoPath, directory, signal } = options;
+export async function prepareVersionOverview({ videoPath, picture = { path: videoPath }, ...options }) {
+  const { directory, signal } = options;
   abort(signal);
-  const info = await identity(options);
+  const info = await identity({ ...options, picture });
   try {
     const cached = JSON.parse(await readFile(info.manifestPath, 'utf8'));
     if (cached.cacheKey === info.cacheKey && JSON.stringify(cached.grid.cells.map(cell => cell.frame)) === JSON.stringify(info.frames)) {
@@ -76,17 +85,18 @@ export async function prepareVersionOverview(options) {
   await mkdir(directory, { recursive: true });
   const work = await mkdtemp(join(directory, '.overview-'));
   try {
-    const precomputed = await readSceneCuts(info.cutsPath, info.durationFrames);
+    const precomputed = await readSceneCuts(info.cutsPath, info.measuredFrames);
     const [grid, scenes] = await mapLimit([
-      taskSignal => extractCanonicalFrames({ videoPath, frames: info.frames, directory: work, filter: GRID_FILTER, outputArgs: ['-q:v', '3'], threads: 1, concurrency: mediaConcurrency(), timeout: 300_000, signal: taskSignal }),
+      taskSignal => extractVersionFrames({ picture, frames: info.frames, directory: work, filter: GRID_FILTER, outputArgs: ['-q:v', '3'], threads: 1, concurrency: mediaConcurrency(), timeout: 300_000, signal: taskSignal }),
       async taskSignal => {
         if (precomputed) return { ...precomputed, runs: 0 };
         const scoresPath = join(work, 'scene-scores.txt');
-        await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', videoPath, '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', sceneScoreFilter(scoresPath), '-f', 'null', '-'], { signal: taskSignal, timeout: 300_000 });
-        return { cuts: parseSceneScores(await readFile(scoresPath, 'utf8'), info.durationFrames), source: 'version-decode', runs: 1 };
+        await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', picture.path, '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', sceneScoreFilter(scoresPath), '-f', 'null', '-'], { signal: taskSignal, timeout: 300_000 });
+        return { cuts: parseSceneScores(await readFile(scoresPath, 'utf8'), info.measuredFrames), source: 'version-decode', runs: 1 };
       },
     ], 2, (task, index, taskSignal) => task(taskSignal), signal);
     abort(signal);
+    if (picture.timelineMap) scenes.cuts = editedCuts(scenes.cuts, picture.timelineMap, info.measuredFrames);
     const cells = grid.paths;
     if (cells.some(path => !path)) throw failure('버전 길이와 실제 영상 프레임이 맞지 않아 영상 개요를 만들지 못했습니다.', 409);
     const positions = layout(info.frames), rows = Math.ceil(cells.length / COLUMNS), width = Math.min(cells.length, COLUMNS) * CELL_WIDTH, height = rows * CELL_HEIGHT;

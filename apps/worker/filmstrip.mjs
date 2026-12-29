@@ -11,20 +11,23 @@ const FILMSTRIP_CONCURRENCY = 2;
 const failure = (message, status = 400) => Object.assign(new Error(message), { status });
 const abort = signal => signal?.throwIfAborted();
 
+/** Drafts pick their thumbnails from one finer strip of the original, so an edit never waits for new ones. */
+export const SOURCE_STRIP_CELLS = 48;
+
 /** Each cell represents the middle frame of an equal-width timeline bin. */
-export function sampleFilmstripFrames(durationFrames) {
+export function sampleFilmstripFrames(durationFrames, cells = 12) {
   if (!Number.isSafeInteger(durationFrames) || durationFrames < 1 || durationFrames > 72_000) throw failure('시간축 썸네일의 영상 길이가 유효하지 않습니다.');
-  const count = Math.min(12, durationFrames);
+  const count = Math.min(cells, durationFrames);
   return Array.from({ length: count }, (_, index) => Math.floor((index + 0.5) * durationFrames / count));
 }
 
-async function identity({ versionId, videoPath, durationFrames, directory }) {
+async function identity({ versionId, videoPath, durationFrames, directory, cells }) {
   if (typeof versionId !== 'string' || !/^[\w-]+$/.test(versionId)) throw failure('시간축 썸네일의 버전 식별자가 유효하지 않습니다.');
-  const frames = sampleFilmstripFrames(durationFrames);
+  const frames = sampleFilmstripFrames(durationFrames, cells);
   let source;
   try { source = await stat(videoPath); if (!source.isFile() || source.size === 0) throw failure('버전 영상 파일이 비어 있거나 유효하지 않습니다.', 404); }
   catch (error) { if (error.code === 'ENOENT') throw failure('이 버전의 영상 파일을 찾지 못했습니다.', 404); throw error; }
-  const cacheKey = createHash('sha256').update(JSON.stringify({ renderer: RENDERER, versionId, durationFrames, path: resolve(videoPath), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs })).digest('hex');
+  const cacheKey = createHash('sha256').update(JSON.stringify({ renderer: RENDERER, versionId, ...(cells ? { cells } : {}), durationFrames, path: resolve(videoPath), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs })).digest('hex');
   const manifest = { versionId, durationFrames, fps: 30, cellWidth: CELL_WIDTH, cellHeight: CELL_HEIGHT, frames };
   return { ...manifest, cacheKey, imagePath: join(directory, `${cacheKey}.png`), manifestPath: join(directory, `${cacheKey}.json`) };
 }

@@ -8,14 +8,14 @@ import { dirname, join, resolve, extname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './store.mjs';
 import { readJsonBody as bodyJson } from './request-body.mjs';
-import { ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses } from './engine.mjs';
+import { ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
 import { interpret, interpretLocal, interpreterMode } from './interpreter.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
 import { validateRenderSelection } from './render-validation.mjs';
 import { prepareRequestContextBundle } from './context-bundle.mjs';
 import { isVisualOp, visualLayerId } from '../../packages/core/layer-snapshot.mjs';
-import { prepareFilmstrip, readFilmstripCache } from './filmstrip.mjs';
+import { SOURCE_STRIP_CELLS, prepareFilmstrip, readFilmstripCache } from './filmstrip.mjs';
 import { prepareFeedbackExport, selectFeedbackComments } from './feedback-export.mjs';
 import { storeSceneCuts } from './overview.mjs';
 import { preparePremiereExport } from './premiere-export.mjs';
@@ -25,6 +25,10 @@ import { transcribeVoice, transcriptionConfig } from './transcription.mjs';
 import { writeZip } from './zip.mjs';
 import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia } from './timeline-clips.mjs';
 import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../packages/core/timeline-clips.mjs';
+import { createDraftEditor } from './drafts.mjs';
+import { versionPicture } from './version-picture.mjs';
+import { findDraft } from '../../packages/core/drafts.mjs';
+import { readEditPlan } from '../../packages/core/edit-plan.mjs';
 import { createVertexImageJobs } from './vertex-image-jobs.mjs';
 import { createVertexAudioJobs } from './vertex-audio-jobs.mjs';
 import { createVertexVideoJobs } from './vertex-video-jobs.mjs';
@@ -60,6 +64,7 @@ let filmstripTail = Promise.resolve();
 /** What the start screen shows while a video is received and normalized; null when no import runs. */
 let importStatus = null;
 const overviewRoot = join(storageRoot, 'overviews');
+const drafts = createDraftEditor({ data, save, uid, now, fail, graphicDirectory: join(storageRoot, 'jobs', 'graphic-cache'), validateParameters: (...input) => validateOpParameters(...input), validateRegion: (...input) => validateOpRegion(...input) });
 
 await mkdir(join(storageRoot, 'media'), { recursive: true });
 await mkdir(join(storageRoot, 'jobs'), { recursive: true });
@@ -68,7 +73,7 @@ function publicState() {
   const capabilities = { ffmpeg: true, interpreter: interpreterMode(), interpreterLabel: interpreterMode() === 'vertex' ? 'Vertex AI 설정됨 · 요청 해석 시 선택 장면 전송' : interpreterMode() === 'anthropic' ? 'Claude API 연결됨 · 승인 후 실행' : '로컬 규칙 해석 · AI API 미연결', transcription: Boolean(transcriptionConfig()), maxDurationSeconds: 600, fps: 30, supportedOps: ['cut', 'trim', 'speed', 'subtitle', 'overlay', 'audio', 'note'] };
   if (!data.state) return { empty: true, capabilities };
   const comments = data.state.comments.filter(comment => !comment.deletedAt), ids = new Set(comments.map(comment => comment.id));
-  return { ...data.state, markers: data.state.markers ?? [], clipMedia: data.state.clipMedia ?? [], clips: data.state.clips ?? [], clipRevision: data.state.clipRevision ?? 0, clipRender: data.state.clipRender ?? null, comments, deletedComments: data.state.comments.filter(comment => comment.deletedAt), ops: data.state.ops.filter(op => ids.has(op.commentId)), capabilities };
+  return { ...data.state, versions: drafts.withEdits(data.state), drafts: data.state.drafts ?? [], markers: data.state.markers ?? [], clipMedia: data.state.clipMedia ?? [], clips: data.state.clips ?? [], clipRevision: data.state.clipRevision ?? 0, clipRender: data.state.clipRender ?? null, comments, deletedComments: data.state.comments.filter(comment => comment.deletedAt), ops: data.state.ops.filter(op => ids.has(op.commentId)), capabilities };
 }
 
 function requireProject() {
@@ -131,7 +136,7 @@ async function importAsset(sourcePath, name, { signal, onProgress } = {}) {
     const asset = { id: assetId, name, ...info, mediaUrl: `/media/${previewId}`, thumbnailUrl: `/media/${thumbId}` };
     const timelineMap = [{ sourceIn: 0, sourceOut: info.durationFrames, outputIn: 0, outputOut: info.durationFrames, speed: 1, volume: 1 }];
     const version = { id: versionId, assetId, number: 1, parentVersionId: null, durationFrames: info.durationFrames, mediaUrl: asset.mediaUrl, thumbnailUrl: asset.thumbnailUrl, opIds: [], appliedOpIds: [], timelineMap, createdAt: now(), status: 'ready', label: '원본' };
-    data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], clipMedia: [], clips: [], clipRender: null };
+    data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], drafts: [], clipMedia: [], clips: [], clipRender: null };
     data.files[assetId] = { sourcePath, previewPath, path: sourcePath, mimeType: 'application/octet-stream', name };
     data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${data.state.project.name}.mp4` };
     data.files[thumbId] = { path: thumbPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
@@ -276,18 +281,20 @@ function saveClips(input, workspace) {
   return { clips, clipRevision: workspace.clipRevision };
 }
 
-/** Combines the version on screen with its clips into one MP4. This is the only step that encodes clips. */
+/** Makes the one file to hand over: the version on screen, with its edits and clips. Nothing before this needs encoding. */
 function createClipRender(input, workspace) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'versionId')) throw fail('영상 만들기 요청 형식이 유효하지 않습니다.');
   if (clipRenderController || rendering || attaching || feedbackExportTasks.size) throw fail('진행 중인 미디어 작업이 끝난 뒤 영상을 만들어 주세요.', 409);
   const version = readyVersion(workspace, input.versionId);
   if (!version) throw fail('영상을 만들 버전을 찾지 못했습니다.', 404);
   const resolved = resolveClips(workspace.clips ?? [], workspace.clipMedia ?? [], workspace.versions, version);
-  if (!resolved.length) throw fail('이 버전에 얹은 음악이나 영상이 없습니다.', 409);
+  if (!resolved.length && !version.live) throw fail('이 버전에 얹은 음악이나 영상이 없습니다. 원본이나 편집본은 바로 받을 수 있습니다.', 409);
+  const proposal = findDraft(workspace.drafts, version)?.proposal;
+  if (proposal && !proposal.acceptedAt) throw fail('AI 편집안을 확인하고 ‘이대로 쓰기’를 누르면 MP4로 만들 수 있습니다.', 409);
   const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
-  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
   const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
   if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
@@ -296,7 +303,7 @@ function createClipRender(input, workspace) {
     const options = { asset: workspace.asset, clips, outputPath, signal: controller.signal, onProgress: progress => { record.progress = Math.round(progress * 100); } };
     try {
       if (record.mode === 'audio') await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
-      // Picture clips are laid over a fresh render of the preserved source and this version's operations, not over a re-encode.
+      // Drafts and picture clips are rendered from the preserved source and this version's operations, never from a re-encode.
       else await renderVideo({ ...options, sourcePath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
       controller.signal.throwIfAborted();
       data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
@@ -418,8 +425,7 @@ async function interpretComment(comment, workspace = data.state) {
   const controller = new AbortController(); interpretationControllers.set(comment.id, controller);
   try {
     const version = workspace.versions.find(v => v.id === comment.versionId);
-    const mediaId = version.mediaUrl.split('/').at(-1);
-    const result = await interpret(comment, { attachments: workspace.attachments, files: data.files, versionPath: data.files[mediaId].path, durationFrames: version.durationFrames, directory: join(storageRoot, 'jobs'), signal: controller.signal });
+    const result = await interpret(comment, { attachments: workspace.attachments, files: data.files, picture: versionPicture(version, data.files), durationFrames: version.durationFrames, directory: join(storageRoot, 'jobs'), signal: controller.signal });
     assertWorkspace(workspace); preserveApproved();
     workspace.ops = workspace.ops.filter(op => op.commentId !== comment.id);
     workspace.ops.push(...result.ops);
@@ -439,9 +445,8 @@ async function prepareCommentContext(comment, workspace) {
   const controller = new AbortController(); interpreting.add(comment.id); interpretationControllers.set(comment.id, controller);
   let bundle, registeredIds = [];
   try {
-    const mediaId = version.mediaUrl.split('/').at(-1);
     const layerContext = comment.layerChange ? { targetLayer: versionLayers(version.id).layers.find(layer => layer.id === comment.layerChange.targetLayerId), proposedOperations: workspace.ops.filter(op => op.commentId === comment.id).map(op => structuredClone(op)) } : undefined;
-    bundle = await prepareRequestContextBundle(comment, { versionPath: data.files[mediaId].path, durationFrames: version.durationFrames, version, directory: join(storageRoot, 'jobs', 'context-bundles'), layerContext, attachments: workspace.attachments, files: data.files, signal: controller.signal });
+    bundle = await prepareRequestContextBundle(comment, { picture: versionPicture(version, data.files), durationFrames: version.durationFrames, version, directory: join(storageRoot, 'jobs', 'context-bundles'), layerContext, attachments: workspace.attachments, files: data.files, signal: controller.signal });
     const records = {};
     for (const image of [...bundle.manifest.sceneFrames, ...bundle.manifest.attachments]) {
       const id = uid('context_file'); image.mediaUrl = `/media/${id}`;
@@ -541,19 +546,29 @@ function cancelFilmstrips(message) {
   for (const item of filmstripTasks.values()) item.controller.abort(fail(message, 409));
 }
 
-async function versionFilmstrip(versionId) {
+function versionFilmstrip(versionId) {
   requireProject(); const workspace = data.state;
   const version = workspace.versions.find(item => item.id === versionId);
   if (!version) throw fail('현재 프로젝트에서 썸네일을 만들 버전을 찾지 못했습니다.', 404);
   if (version.status !== 'ready') throw fail('완료된 버전의 시간축 썸네일만 열 수 있습니다.', 409);
-  const mediaId = version.mediaUrl.split('/').at(-1), videoPath = data.files[mediaId]?.path;
+  if (version.live) throw fail('시안은 원본의 장면 미리보기를 씁니다.', 409);
+  return filmstrip(workspace, { id: versionId, mediaUrl: version.mediaUrl, durationFrames: version.durationFrames });
+}
+/** One strip of the original serves every draft made from it. */
+function sourceFilmstrip() {
+  requireProject(); const { asset } = data.state;
+  return filmstrip(data.state, { id: asset.id, mediaUrl: asset.mediaUrl, durationFrames: asset.durationFrames, cells: SOURCE_STRIP_CELLS });
+}
+
+async function filmstrip(workspace, { id: versionId, mediaUrl, durationFrames, cells }) {
+  const videoPath = data.files[mediaUrl.split('/').at(-1)]?.path;
   if (!videoPath) throw fail('이 버전의 영상 파일을 찾지 못했습니다.', 404);
-  const options = { versionId, videoPath, durationFrames: version.durationFrames, directory: join(storageRoot, 'filmstrips') };
+  const options = { versionId, videoPath, durationFrames, cells, directory: join(storageRoot, 'filmstrips') };
   const publish = result => {
     assertWorkspace(workspace);
     const id = `filmstrip_${result.cacheKey}`;
-    if (!data.files[id]) { data.files[id] = { path: result.imagePath, mimeType: 'image/png', name: `${version.id}-filmstrip.png` }; save(); }
-    return { versionId, durationFrames: version.durationFrames, fps: 30, imageUrl: `/media/${id}`, cellWidth: result.cellWidth, cellHeight: result.cellHeight, frames: result.frames };
+    if (!data.files[id]) { data.files[id] = { path: result.imagePath, mimeType: 'image/png', name: `${versionId}-filmstrip.png` }; save(); }
+    return { versionId, durationFrames, fps: 30, imageUrl: `/media/${id}`, cellWidth: result.cellWidth, cellHeight: result.cellHeight, frames: result.frames };
   };
   const hit = await readFilmstripCache(options);
   assertWorkspace(workspace);
@@ -718,6 +733,7 @@ async function handleRequest(req, res) {
     }
     if (req.method === 'POST' && path === '/api/feedback-exports') { const { input, workspace } = await projectBody(req); return json(res, 200, await exportFeedback(input, workspace)); }
     if (req.method === 'POST' && path === '/api/premiere-exports') { const { input, workspace } = await projectBody(req); return json(res, 200, await exportPremiere(input, workspace)); }
+    if (req.method === 'GET' && path === '/api/filmstrip') return json(res, 200, await sourceFilmstrip());
     const filmstripMatch = path.match(/^\/api\/versions\/([\w-]+)\/filmstrip$/);
     if (req.method === 'GET' && filmstripMatch) return json(res, 200, await versionFilmstrip(filmstripMatch[1]));
     const layersMatch = path.match(/^\/api\/versions\/([\w-]+)\/layers$/);
@@ -776,6 +792,27 @@ async function handleRequest(req, res) {
       finally { attaching--; }
     }
     if (req.method === 'POST' && path === '/api/clip-media') { requireProject(); return json(res, 201, await addClipMedia(req, res, safeName(req), data.state)); }
+    if (req.method === 'POST' && path === '/api/edits') {
+      const { input, workspace } = await projectBody(req);
+      await drafts.editDraft(workspace, input, () => assertWorkspace(workspace)); return json(res, 200, publicState());
+    }
+    if (req.method === 'POST' && path === '/api/edit-plans') {
+      const { input, workspace } = await projectBody(req);
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['versionId', 'plan', 'check'].includes(key))) throw fail('편집안 요청 형식이 유효하지 않습니다.');
+      const version = readyVersion(workspace, input.versionId ?? workspace.project.activeVersionId);
+      if (!version) throw fail('편집안을 적용할 버전을 찾지 못했습니다.', 404);
+      const { plan, errors } = readEditPlan(input.plan, { durationFrames: version.durationFrames, feedbackIds: workspace.comments.filter(comment => !comment.deletedAt).map(comment => comment.id) });
+      if (!plan) return json(res, 422, { error: `편집안을 고쳐야 합니다. ${errors.slice(0, 3).map(item => item.at ? `${item.at}: ${item.message}` : item.message).join(' ')}`, problems: errors });
+      if (input.check) return json(res, 200, { ok: true, title: plan.title, editCount: plan.edits.length });
+      // A plan never changes what is there. It always becomes a draft of its own that a person accepts or throws away.
+      const draft = await drafts.editDraft(workspace, { versionId: version.id, add: plan.edits, newDraft: true }, () => assertWorkspace(workspace), { interpreter: 'plan', proposal: { title: plan.title || 'AI 편집안' } });
+      return json(res, 200, { ...publicState(), draftId: draft.id });
+    }
+    const draftMatch = path.match(/^\/api\/drafts\/([\w-]+)$/);
+    if (draftMatch && req.method === 'PATCH') {
+      const { input, workspace } = await projectBody(req);
+      await drafts.patchDraft(workspace, draftMatch[1], input, () => assertWorkspace(workspace)); return json(res, 200, publicState());
+    }
     if (req.method === 'PUT' && path === '/api/clips') { const { input, workspace } = await projectBody(req); return json(res, 200, saveClips(input, workspace)); }
     if (path === '/api/clip-render' && req.method === 'GET') { requireProject(); return json(res, 200, data.state.clipRender ?? null); }
     if (path === '/api/clip-render' && req.method === 'POST') { const { input, workspace } = await projectBody(req); return json(res, 202, createClipRender(input, workspace)); }
@@ -929,4 +966,4 @@ if (!data.state) {
   try { await startup; } finally { initializationTasks.delete(startup); }
 }
 
-if (!shuttingDown) server.listen(port, '127.0.0.1', () => process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`));
+if (!shuttingDown) server.listen(port, '127.0.0.1', () => { process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`); void warmGraphics().catch(() => {}); });

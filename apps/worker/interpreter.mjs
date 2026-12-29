@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { ffmpegPath, run } from './engine.mjs';
+import { extractVersionFrames } from './version-picture.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
 import { interpretVertex } from './vertex-interpreter.mjs';
@@ -147,7 +148,7 @@ export function validateAiResponse(value, comment, attachments, mode = 'anthropi
   return { ops, mode, ...(heldVisual ? { clarification: '여러 장면의 표시 영역 중 하나를 임의로 선택할 수 없습니다. 한 장면의 그림을 새 요청에 복사해 자막이나 그래픽 위치를 지정해 주세요.' } : value.clarification ? { clarification: String(value.clarification).slice(0, 1500) } : {}) };
 }
 
-export async function interpret(comment, { attachments, files, versionPath, directory, signal }) {
+export async function interpret(comment, { attachments, files, versionPath, picture = { path: versionPath }, directory, signal }) {
   signal?.throwIfAborted();
   const mode = interpreterMode();
   if (mode === 'local-rules') return interpretLocal(comment, attachments);
@@ -155,7 +156,12 @@ export async function interpret(comment, { attachments, files, versionPath, dire
   if (comment.drawings.some(drawing => drawing.frame !== undefined) || groupDrawings(comment.drawings, comment.contextFrame ?? comment.frameIn).length > 1) return { ops: [], mode: 'local-rules', clarification: '그림별 프레임 자료의 외부 AI 연결이 아직 완료되지 않았습니다. 실제 AI 해석을 호출하지 않았습니다. 요청과 모든 그림은 저장되어 있으며, 로컬 맥락 자료를 준비할 수 있습니다.' };
   const framePath = join(directory, `${comment.id}-context.jpg`);
   const contextFrame = comment.contextFrame ?? comment.frameIn;
-  await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(contextFrame / 30), '-i', versionPath, '-frames:v', '1', '-vf', 'scale=640:-2', framePath], { signal });
+  if (!picture.timelineMap) await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(contextFrame / 30), '-i', picture.path, '-frames:v', '1', '-vf', 'scale=640:-2', framePath], { signal });
+  else {
+    const { paths: [path] } = await extractVersionFrames({ picture, frames: [contextFrame], directory, filter: 'scale=640:-2', signal });
+    if (!path) throw new Error('해석할 장면을 시안에서 꺼내지 못했습니다.');
+    await rename(path, framePath); await rm(dirname(path), { recursive: true, force: true });
+  }
   const instructionHistory = [{ source: 'original', text: comment.text, createdAt: comment.createdAt }, ...(comment.supplements || []).map(item => ({ source: 'supplement', ...item }))];
   const context = { text: comment.text, instructionHistory, latestInstruction: instructionHistory.at(-1).text, frameIn: comment.frameIn, frameOut: comment.frameOut, contextFrame, fps: 30, drawings: comment.drawings, attachments: attachments.filter(a => comment.attachmentIds.includes(a.id)).map(a => ({ id: a.id, name: a.name, role: a.role, mimeType: a.mimeType })) };
   const content = [{ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: (await readFile(framePath)).toString('base64') } }, { type: 'text', text: JSON.stringify(context) }];

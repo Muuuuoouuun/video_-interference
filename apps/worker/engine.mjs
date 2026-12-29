@@ -6,8 +6,10 @@ import { join, dirname, delimiter } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
-import { clipGraph, openSequence } from './clip-graph.mjs';
+import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
+import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
 
+export { mapToOutput, mapToSource };
 export const FPS = 30;
 
 /**
@@ -124,35 +126,6 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
   return { durationFrames, fps: FPS, width: canonical.width, height: canonical.height, hasAudio, audioOffsetSeconds, originalFps: video.avg_frame_rate || video.r_frame_rate };
 }
 
-/** Maps a request made on any version back onto immutable source frame ranges. */
-export function mapToSource(timelineMap, frameIn, frameOut) {
-  const ranges = [];
-  for (const segment of timelineMap) {
-    const start = Math.max(frameIn, segment.outputIn), end = Math.min(frameOut, segment.outputOut);
-    if (end <= start) continue;
-    const ratio = (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
-    const sourceIn = Math.max(segment.sourceIn, Math.min(segment.sourceOut - 1, Math.round(segment.sourceIn + (start - segment.outputIn) * ratio)));
-    const sourceOut = Math.max(sourceIn + 1, Math.min(segment.sourceOut, Math.round(segment.sourceIn + (end - segment.outputIn) * ratio)));
-    const previous = ranges.at(-1);
-    if (previous?.frameOut === sourceIn) previous.frameOut = sourceOut;
-    else ranges.push({ frameIn: sourceIn, frameOut: sourceOut });
-  }
-  return ranges;
-}
-
-export function mapToOutput(timelineMap, sourceRanges) {
-  const ranges = [];
-  for (const segment of timelineMap) for (const range of sourceRanges) {
-    const start = Math.max(segment.sourceIn, range.frameIn), end = Math.min(segment.sourceOut, range.frameOut);
-    if (end <= start) continue;
-    const ratio = (segment.outputOut - segment.outputIn) / (segment.sourceOut - segment.sourceIn);
-    const frameIn = Math.round(segment.outputIn + (start - segment.sourceIn) * ratio);
-    const frameOut = Math.round(segment.outputIn + (end - segment.sourceIn) * ratio);
-    if (frameOut > frameIn) ranges.push({ frameIn, frameOut });
-  }
-  return ranges;
-}
-
 export function compileTimeline(durationFrames, ops) {
   if (!Number.isInteger(durationFrames) || durationFrames < 1) throw new Error('원본 길이가 유효하지 않습니다.');
   const executable = ops.filter(op => op.type !== 'note');
@@ -240,6 +213,12 @@ export async function createGraphic(asset, op, directory, files = {}) {
   return { ...placement, cacheHit: false };
 }
 
+/** Loading the image library and its fonts takes about a second, which the first caption should not have to wait for. */
+export async function warmGraphics() {
+  const sharp = (await import('sharp')).default;
+  await sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><text x="4" y="20" font-family="Apple SD Gothic Neo, Noto Sans CJK KR, sans-serif" font-size="14">가a</text></svg>')).png().toBuffer();
+}
+
 async function batchGraphic(asset, group, directory) {
   if (group.items.length === 1) return { ...group.items[0], ranges: group.ranges, batchCacheHit: false };
   const sharp = (await import('sharp')).default;
@@ -281,7 +260,8 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   for (const group of groups) {
     checkCancellation(signal);
     const graphic = await batchGraphic(asset, group, graphicCacheDirectory);
-    args.push('-loop', '1', '-framerate', '30', '-threads', '1', '-i', graphic.path);
+    // One picture that the overlay keeps repeating: a looped input would be read and decoded again for every frame.
+    args.push('-threads', '1', '-i', graphic.path);
     graphics.push({ ...graphic, input: nextInput++ });
   }
   const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
@@ -294,12 +274,14 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
     filter.push(`[vs${i}]trim=start_frame=${segment.sourceIn}:end_frame=${segment.sourceOut},setpts=(PTS-STARTPTS)/${segment.speed},fps=30,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=PTS-STARTPTS[v${i}]`);
     filter.push(`[as${i}]atrim=start=${segment.sourceIn / FPS}:end=${segment.sourceOut / FPS},asetpts=PTS-STARTPTS,${tempoChain(segment.speed)},volume=${segment.volume},apad=whole_dur=${seconds},atrim=duration=${seconds},asetpts=PTS-STARTPTS[a${i}]`);
   }
-  filter.push(`${timelineMap.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${count}:v=1:a=1[basev][outa]`);
+  filter.push(`${timelineMap.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${count}:v=1:a=1[joined][outa]`);
+  // Joined scenes can start a microsecond off, which is enough to show a caption or a laid video one frame early or late.
+  filter.push('[joined]settb=1/30[basev]');
   let label = 'basev';
   for (let index = 0; index < graphics.length; index++) {
     const graphic = graphics[index];
-    const enable = graphic.ranges.map(range => `gte(t,${range.frameIn / FPS})*lt(t,${range.frameOut / FPS})`).join('+');
-    filter.push(`[${label}][${graphic.input}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat:shortest=1[graphic${index}]`);
+    const enable = graphic.ranges.map(shownDuring).join('+');
+    filter.push(`[${label}][${graphic.input}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat[graphic${index}]`);
     label = `graphic${index}`;
   }
   let sound = 'outa';

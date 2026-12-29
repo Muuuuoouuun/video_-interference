@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile, copyFile, stat, rename, rm } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { join } from 'node:path';
-import { extractCanonicalFrames } from './canonical-frames.mjs';
+import { extractVersionFrames, pictureKey, versionFileIds, versionPicture } from './version-picture.mjs';
 import { mapLimit, mediaConcurrency } from './parallel.mjs';
 import { writeZip } from './zip.mjs';
 import { planRequestContextFrames } from './context-bundle.mjs';
@@ -129,7 +129,7 @@ export async function prepareFeedbackExport({ state, targetVersionId, commentIds
   const versionIds = new Set([targetVersionId, ...selection.comments.map(comment => comment.versionId)]);
   const attachmentIds = new Set(selection.comments.flatMap(comment => [...comment.attachmentIds, ...(comment.voiceAssetId ? [comment.voiceAssetId] : [])]));
   const snapshot = structuredClone({ project: state.project, versions: state.versions.filter(version => versionIds.has(version.id)), comments: selection.comments, attachments: state.attachments.filter(attachment => attachmentIds.has(attachment.id)), ops: (state.ops || []).filter(op => selectedIds.has(op.commentId)) });
-  const fileIds = new Set([...attachmentIds, ...snapshot.versions.map(version => version.mediaUrl.split('/').at(-1))]);
+  const fileIds = new Set([...attachmentIds, ...snapshot.versions.flatMap(versionFileIds)]);
   const fileSnapshot = structuredClone(Object.fromEntries([...fileIds].map(id => [id, files[id]])));
   const layerSnapshots = structuredClone(Object.fromEntries(snapshot.comments.filter(comment => comment.layerChange).map(comment => [comment.versionId, snapshots[comment.versionId]])));
   const { targetVersion, comments } = selectFeedbackComments(snapshot, targetVersionId, commentIds);
@@ -141,7 +141,7 @@ export async function prepareFeedbackExport({ state, targetVersionId, commentIds
     if (!Array.isArray(comment.attachmentIds) || comment.attachmentIds.length > 10) throw fail('한 피드백의 첨부 자료는 최대 10개여야 합니다.');
     const plan = planRequestContextFrames(comment, authored.durationFrames);
     let group = sourceGroups.get(authored.id);
-    if (!group) { group = { authored, frames: new Set(), videoPath: fileSnapshot[authored.mediaUrl.split('/').at(-1)]?.path }; sourceGroups.set(authored.id, group); }
+    if (!group) { group = { authored, frames: new Set(), picture: versionPicture(authored, fileSnapshot) }; sourceGroups.set(authored.id, group); }
     for (const scene of plan.sceneFrames) group.frames.add(scene.frame);
     const ids = [...new Set([...comment.attachmentIds, ...(comment.voiceAssetId ? [comment.voiceAssetId] : [])])];
     for (const id of ids) {
@@ -153,9 +153,9 @@ export async function prepareFeedbackExport({ state, targetVersionId, commentIds
   }
   if ([...sourceGroups.values()].reduce((sum, group) => sum + group.frames.size, 0) > 1200 || attachmentRecords.size > 300) throw fail('한 자료 묶음은 최대 1,200개 장면과 300개 첨부를 지원합니다. 피드백을 나누어 선택해 주세요. 자료는 생략하지 않았습니다.', 413);
   plans.sort((a, b) => (a.projection.ranges[0]?.frameIn ?? Infinity) - (b.projection.ranges[0]?.frameIn ?? Infinity) || a.comment.createdAt.localeCompare(b.comment.createdAt) || a.comment.id.localeCompare(b.comment.id));
-  const targetVideoPath = fileSnapshot[targetVersion.mediaUrl.split('/').at(-1)]?.path;
-  const identities = [await fileIdentity(targetVideoPath)];
-  for (const group of sourceGroups.values()) identities.push(await fileIdentity(group.videoPath));
+  const targetPicture = versionPicture(targetVersion, fileSnapshot);
+  const identities = [await fileIdentity(targetPicture.path)];
+  for (const group of sourceGroups.values()) identities.push(await fileIdentity(group.picture.path));
   for (const record of attachmentRecords.values()) identities.push(await fileIdentity(record.path));
   const relevantOps = (snapshot.ops || []).filter(op => comments.some(comment => comment.id === op.commentId && comment.layerChange));
   const transcripts = [...attachmentRecords.values()].map(record => record.attachment.transcript ?? null);
@@ -179,13 +179,13 @@ export async function prepareFeedbackExport({ state, targetVersionId, commentIds
     const extractStills = async ({ versionId, group, folder }, taskSignal) => {
       const frames = [...group.frames].sort((a, b) => a - b), name = frame => `frame-${String(frame).padStart(6, '0')}.jpg`;
       // Stills depend only on the version file and frame, so a re-export decodes just the frames it has not seen.
-      const cacheDirectory = join(directory, '.stills', digest({ format: 'feedback-still-v1', filter: STILL_FILTER, quality: 2, video: await fileIdentity(group.videoPath) }));
+      const cacheDirectory = join(directory, '.stills', digest({ format: 'feedback-still-v1', filter: STILL_FILTER, quality: 2, video: await fileIdentity(group.picture.path), ...(group.picture.timelineMap ? { edits: pictureKey(group.picture) } : {}) }));
       await mkdir(cacheDirectory, { recursive: true });
       const cached = new Set((await mapLimit(frames, 16, async frame => { try { return (await stat(join(cacheDirectory, name(frame)))).size > 0 ? frame : null; } catch { return null; } }, taskSignal)).filter(frame => frame !== null));
       const missing = frames.filter(frame => !cached.has(frame));
       let runs = 0;
       if (missing.length) {
-        const extracted = await extractCanonicalFrames({ videoPath: group.videoPath, frames: missing, directory: join(work, folder), filter: STILL_FILTER, outputArgs: ['-q:v', '2'], threads: 1, concurrency: workers, timeout: 120_000, signal: taskSignal });
+        const extracted = await extractVersionFrames({ picture: group.picture, frames: missing, directory: join(work, folder), filter: STILL_FILTER, outputArgs: ['-q:v', '2'], threads: 1, concurrency: workers, timeout: 120_000, signal: taskSignal });
         if (extracted.paths.some(path => !path)) throw fail('작성 버전 길이와 스틸 개수가 맞지 않습니다. 자료는 생략하지 않았습니다.', 409);
         runs = extracted.runs;
         await mapLimit(missing, workers * 2, async (frame, index) => {
@@ -201,7 +201,7 @@ export async function prepareFeedbackExport({ state, targetVersionId, commentIds
     };
     // Scene stills and the target-version overview are independent native work, so they run side by side.
     const stage = performance.now();
-    const native = await mapLimit([...groups.map(group => signal => extractStills(group, signal)), signal => prepareVersionOverview({ versionId: targetVersion.id, videoPath: targetVideoPath, durationFrames: targetVersion.durationFrames, directory: overviewDirectory, signal })], groups.length + 1, (task, index, taskSignal) => task(taskSignal), signal);
+    const native = await mapLimit([...groups.map(group => signal => extractStills(group, signal)), signal => prepareVersionOverview({ versionId: targetVersion.id, picture: targetPicture, durationFrames: targetVersion.durationFrames, sourceDurationFrames: state.asset?.durationFrames, directory: overviewDirectory, signal })], groups.length + 1, (task, index, taskSignal) => task(taskSignal), signal);
     const stills = native.slice(0, -1), overviewResult = native.at(-1), stillRuns = stills.reduce((sum, item) => sum + item.runs, 0), stillCacheHits = stills.reduce((sum, item) => sum + item.cacheHits, 0);
     timings.nativeMs = Math.round(performance.now() - stage);
     abort(signal);

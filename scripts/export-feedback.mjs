@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareFeedbackExport } from '../apps/worker/feedback-export.mjs';
+import { listVersions } from '../packages/core/drafts.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const formats = new Set(['summary', 'jsonl', 'md', 'json', 'vtt', 'paths']);
@@ -68,7 +69,7 @@ async function main() {
   const input = options(process.argv.slice(2));
   if (input.help) { process.stdout.write(`${help}\n`); return; }
   const data = await readWorkspace(input.storage), state = data.state;
-  const target = input.version === undefined ? state.versions.find(version => version.id === state.project.activeVersionId) : state.versions.find(version => version.number === input.version);
+  const target = input.version === undefined ? state.versions.find(version => version.id === state.project.activeVersionId) : listVersions(state.versions, state.drafts).find(version => version.number === input.version);
   if (!target) throw new Error(input.version === undefined ? '앱에서 열려 있는 버전을 찾지 못했습니다.' : `v${input.version} 버전을 찾지 못했습니다.`);
   const observations = await readObservations(input.observations);
   const result = await prepareFeedbackExport({ state, targetVersionId: target.id, commentIds: input.commentIds.length ? input.commentIds : undefined, files: data.files, snapshots: data.snapshots || {}, directory: join(input.storage, 'cli-exports'), overviewDirectory: join(input.storage, 'overviews'), ...(observations.length ? { observations } : {}) });

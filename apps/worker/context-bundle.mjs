@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, writeFile, rename, rm, copyFile, stat } from 'node:fs/promises';
 import { join, extname } from 'node:path';
-import { extractCanonicalFrames } from './canonical-frames.mjs';
+import { extractVersionFrames } from './version-picture.mjs';
 import { mediaConcurrency } from './parallel.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { HANDOFF_SCHEMA_VERSION, FRAME_CONVENTION, CONTEXT_READING_GUIDE, inventoryFile, renderAnnotatedStill, composeSceneSheet, buildHandoffEntry } from './handoff.mjs';
@@ -23,7 +23,7 @@ export function planRequestContextFrames(comment, durationFrames) {
   return { drawings, drawingContexts: groups.map(group => ({ frame: group.frame, drawingIds: group.drawings.map(drawing => drawing.id) })), sceneFrames: [...frames.values()].sort((left, right) => left.frame - right.frame) };
 }
 
-export async function prepareRequestContextBundle(comment, { versionPath, durationFrames, version, directory, attachments = [], files = {}, layerContext, signal }) {
+export async function prepareRequestContextBundle(comment, { versionPath, picture = { path: versionPath }, durationFrames, version, directory, attachments = [], files = {}, layerContext, signal }) {
   signal?.throwIfAborted();
   const planned = planRequestContextFrames(comment, durationFrames);
   if (comment.layerChange && (!layerContext || layerContext.targetLayer?.id !== comment.layerChange.targetLayerId || layerContext.targetLayer?.op?.id !== comment.layerChange.targetOpId || !Array.isArray(layerContext.proposedOperations) || !layerContext.proposedOperations.length)) throw new Error('그래픽 변경 대상과 현재 수정안을 찾지 못했습니다. 자료는 생략하지 않았습니다.');
@@ -34,7 +34,7 @@ export async function prepareRequestContextBundle(comment, { versionPath, durati
   if (comment.attachmentIds.length > 10) throw new Error('한 요청의 첨부 자료는 최대 10개여야 합니다. 자료는 생략하지 않았습니다.');
   await mkdir(directory, { recursive: true }); const bundleDirectory = await mkdtemp(join(directory, 'request-context-')); let completed = false;
   try {
-    const extracted = await extractCanonicalFrames({ videoPath: versionPath, frames: planned.sceneFrames.map(item => item.frame), directory: bundleDirectory, filter: "scale=w='min(640,iw)':h='min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", outputArgs: ['-q:v', '3'], threads: 0, concurrency: mediaConcurrency(), timeout: 900_000, signal });
+    const extracted = await extractVersionFrames({ picture, frames: planned.sceneFrames.map(item => item.frame), directory: bundleDirectory, filter: "scale=w='min(640,iw)':h='min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2", outputArgs: ['-q:v', '3'], threads: 0, concurrency: mediaConcurrency(), timeout: 900_000, signal });
     if (extracted.paths.some(path => !path)) throw new Error('작성 버전 길이와 장면 스틸 개수가 맞지 않습니다. 자료는 생략하지 않았습니다.');
     const sharp = (await import('sharp')).default, sceneFrames = [];
     for (let index = 0; index < planned.sceneFrames.length; index++) {
