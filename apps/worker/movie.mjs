@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { clipGraph, clipPlace, openSequence, shownDuring } from './clip-graph.mjs';
 import { ffmpegPath, ffprobePath, run } from './media-process.mjs';
 import { movieParts, withinPart } from './movie-parts.mjs';
+import { joinMovie } from './mp4-join.mjs';
 import { mapLimit } from './parallel.mjs';
 
 const FPS = 30, RENDERER = 'movie-parts-v1';
@@ -166,13 +167,8 @@ export async function writeMovie({ asset, sourcePath, timelineMap, sequence, gra
     if (failure) throw failure.reason;
   } finally { signal?.removeEventListener('abort', stop); }
 
-  const list = join(directory, `${randomUUID()}.txt`);
-  try {
-    // Names without a folder are looked up beside the list, whatever its folder is called.
-    await writeFile(list, ['ffconcat version 1.0', ...parts.flatMap(part => [`file ${part.name}`, `duration ${(part.frames / FPS).toFixed(6)}`]), ''].join('\n'));
-    // Lengths in the list are rounded to microseconds; every picture goes back onto its exact frame.
-    await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'concat', '-i', list, '-i', join(directory, soundName), '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-bsf:v', `setts=${['pts', 'dts'].map(stamp => `${stamp}=round(${stamp.toUpperCase()}*TB*${FPS})/(TB*${FPS})`).join(':')}`, '-movflags', '+faststart', '-f', 'mp4', outputPath], { signal });
-  } finally { await rm(list, { force: true }); }
+  // Parts that do not fit together are refused, and the caller then makes the movie in one run.
+  await joinMovie({ pieces: parts.map(part => ({ path: part.path })), sound: join(directory, soundName), outputPath, signal, onProgress: share => onProgress?.(0.97 + 0.02 * share) });
   onProgress?.(0.99);
   await tidy(directory, new Set([...parts.map(part => part.name), soundName])).catch(() => {});
   return { parts: parts.length, encodedParts: missing.length, encodedFrames: work };
