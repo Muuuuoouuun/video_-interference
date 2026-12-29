@@ -261,7 +261,7 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   assert.match(html, /음량<\/span><input type="range"[^>]*value="80"/);
   assert.equal((html.match(/<audio\b/g) ?? []).length, 1); assert.equal((html.match(/<video\b/g) ?? []).length, 2);
   const idle = markup({ clips: { ...clips, items: [], media: [] } });
-  assert.match(idle, /음악·영상 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
+  assert.match(idle, /파일 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
   const compact = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : null, () => markup({ clips }));
   assert.doesNotMatch(compact, /vi-clip-lanes/); assert.match(compact, /--vi-timeline-height:48px/); assert.equal((compact.match(/<audio\b/g) ?? []).length, 1, 'clips keep playing');
 });

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import type { CSSProperties, Ref, RefObject } from 'react';
 import type { InsertState, SequenceClock } from '../../../../packages/core/sequence-clock.mjs';
 import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
-import { CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
+import { activeAt, CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import './TimelineClips.css';
 
 /** What the workspace asks of the player while an inserted video is the clock. */
@@ -38,6 +38,7 @@ const MIN_RATE = 0.0625, MAX_RATE = 16;
 const INSIDE_FRAME = 0.001;
 /** An inserted video this close to its place is followed; one further away is still jumping there. */
 const FOLLOW_SECONDS = 0.25;
+const show = (element: HTMLElement, visible: boolean) => { const visibility = visible ? 'visible' : 'hidden'; if (element.style.visibility !== visibility) element.style.visibility = visibility; };
 const FOLLOWED_EVENTS = ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'ratechange', 'timeupdate', 'ended', 'loadedmetadata', 'canplay'] as const;
 
 interface ElementProps {
@@ -50,9 +51,14 @@ function ClipElement({ clip, muted, register, onReady, onSettled, onFailed, onTi
   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
   const shared = { src: clip.mediaUrl, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: () => onFailed(clip.id), onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
   if (clip.kind === 'audio') return <audio ref={ref as RefObject<HTMLAudioElement>} {...shared}/>;
-  const { x, y, w, h } = clip.region ?? CLIP_FULL_REGION;
-  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture
-    style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}/>;
+  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture style={placeOf(clip)}/>;
+}
+const placeOf = ({ region }: ResolvedClip) => { const { x, y, w, h } = region ?? CLIP_FULL_REGION; return { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }; };
+/** Decoded before its time comes, so it is there with its first frame. */
+function ClipPicture({ clip, register, onFailed }: { clip: ResolvedClip; register: (id: string, element: HTMLImageElement) => () => void; onFailed: (id: string) => void }) {
+  const ref = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
+  return <img ref={ref} src={clip.mediaUrl} alt="" decoding="sync" draggable={false} onError={() => onFailed(clip.id)} style={placeOf(clip)}/>;
 }
 
 /**
@@ -62,7 +68,7 @@ function ClipElement({ clip, muted, register, onReady, onSettled, onFailed, onTi
  */
 export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime, clips, position, muted, style }: Props) {
   const stage = useRef<HTMLDivElement>(null);
-  const elements = useRef(new Map<string, HTMLMediaElement>());
+  const elements = useRef(new Map<string, HTMLMediaElement>()), pictures = useRef(new Map<string, HTMLImageElement>());
   const playback = useRef(new Map<string, Playback>());
   const startSeconds = useRef(TYPICAL_START_SECONDS);
   const animation = useRef<number | null>(null);
@@ -103,6 +109,8 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     const level = gap ? 0 : originalGain(latest.current, seconds);
     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
     for (const clip of latest.current) {
+      const picture = pictures.current.get(clip.id);
+      if (picture) { show(picture, activeAt(clip, seconds)); continue; }
       const element = elements.current.get(clip.id), entry = memory(clip.id);
       if (!element || entry.failed) continue;
       if (entry.starting && !element.paused && element.currentTime > entry.starting.from) {
@@ -115,8 +123,7 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
       const plan = planClipPlayback(clip, { seconds: at, playing: leading ? running : playing, mediaTime: element.currentTime, mediaPaused: element.paused, mediaSeeking: element.seeking, correcting: entry.correcting, startLead: startSeconds.current * video.playbackRate });
       entry.correcting = plan.correcting;
       if (Math.abs(element.volume - plan.gain) > 0.001) element.volume = plan.gain;
-      const visibility = plan.active ? 'visible' : 'hidden';
-      if (clip.kind === 'video' && element.style.visibility !== visibility) element.style.visibility = visibility;
+      if (clip.kind === 'video') show(element, plan.active);
       const rate = Math.max(MIN_RATE, Math.min(MAX_RATE, video.playbackRate * plan.rate));
       if (Math.abs(element.playbackRate - rate) > 0.001) element.playbackRate = rate;
       if (plan.seekTo !== null) {
@@ -166,6 +173,10 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     elements.current.set(id, element);
     return () => { element.pause(); elements.current.delete(id); playback.current.delete(id); };
   }, []);
+  const registerPicture = useCallback((id: string, element: HTMLImageElement) => {
+    pictures.current.set(id, element);
+    return () => { pictures.current.delete(id); };
+  }, []);
   const settled = useCallback((id: string) => {
     const entry = memory(id);
     if (entry.seekStarted) entry.seekSeconds = (performance.now() - entry.seekStarted) / 1000;
@@ -184,7 +195,7 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
   const failedClip = clips.find(clip => clip.id === failedId);
   return <>
     <div className="vi-clip-stage" ref={stage} style={style} aria-hidden="true">
-      {near.map(clip => <ClipElement key={clip.id} clip={clip} muted={muted} register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
+      {near.map(clip => clip.kind === 'image' ? <ClipPicture key={clip.id} clip={clip} register={registerPicture} onFailed={failed}/> : <ClipElement key={clip.id} clip={clip} muted={muted} register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
     </div>
     {blocked ? <button type="button" className="vi-clip-unblock" onClick={allowSound}>브라우저가 얹은 소리를 막았습니다 · 눌러서 켜기</button>
       : failedClip ? <p className="vi-clip-unblock" role="alert">‘{failedClip.name}’을 재생하지 못했습니다. 클립을 지우고 다시 얹어 주세요.</p> : null}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AppState, ClipMedia, ClipRender, TimelineClip, Version } from '../../../packages/core/types';
 import { CLIP_LIMIT, clipSequence, clipSignature, createClipPlacement, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
 import { anchorInSequence, anchorToSequence, insertPlace } from '../../../packages/core/clip-sequence.mjs';
+import { effectMedia, effectPlacement } from '../../../packages/core/sound-effects.mjs';
 import { api, isAbortError, upload } from './api';
 import { time } from './format';
 import type { EditHistory } from './useDrafts';
@@ -35,6 +36,8 @@ export interface ClipWorkspace {
   /** With `insert`, videos open the timeline there and push the rest back; sound is always laid over. */
   onAddFiles: (files: File[], position: number, insert?: boolean) => void;
   onCancelUpload: () => void;
+  /** Puts a built-in sound effect where its accent falls on `position`. Heard at once: there is no file to send. */
+  onAddEffect: (effect: string, position: number) => void;
   onChange: (id: string, patch: ClipPatch, beside?: ClipChange['beside']) => void;
   /** Switches a video between lying over the scenes and standing between them. */
   onToggleInsert: (id: string) => void;
@@ -154,6 +157,15 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     return clip.id;
   }, [commit]);
 
+  const remember = (item: ClipMedia) => { if (latest.current.media.some(file => file.id === item.id)) return; setUploaded(list => [...list, item]); latest.current.media = [...latest.current.media, item]; };
+  const addEffect = useCallback((effect: string, position: number) => {
+    const target = latest.current.version, file = effectMedia(effect), placement = effectPlacement(effect, position);
+    if (!target || !file || !placement) return;
+    const { sequence } = situation(target), { mediaId: _, startFrame, ...sound } = placement;
+    try { remember(file); place(file, target, { ...sound, ...anchorInSequence(sequence, Math.min(startFrame, sequence.frames - 1)) }); }
+    catch (error) { latest.current.onError((error as Error).message); }
+  }, [place, situation]);
+
   const addFiles = useCallback(async (files: File[], position: number, insert: boolean) => {
     const target = latest.current.version;
     if (!files.length || !target) return;
@@ -169,8 +181,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
         const base = { name: file.name, index, count: files.length };
         setUploading({ ...base, stage: 'sending', progress: 0 });
         const item = await upload<ClipMedia>('/api/clip-media', file, file.name, undefined, { signal: controller.signal, onProgress: (sent, total) => setUploading({ ...base, stage: sent >= total ? 'preparing' : 'sending', progress: total ? sent / total : 0 }) });
-        setUploaded(list => [...list, item]);
-        latest.current.media = [...latest.current.media, item];
+        remember(item);
         const { resolved, sequence } = situation(target), follows = resolved.find(clip => clip.id === previous[item.kind]);
         if (insert && item.kind === 'video') {
           previous.video = place(item, target, { insert: true, startFrame: cut.startFrame }, follows ? { id: follows.id, side: 'after' } : cut.beside); inserted++;
@@ -267,9 +278,9 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   const undo = useCallback(() => step(undoStack, redoStack), [step]), redo = useCallback(() => step(redoStack, undoStack), [step]);
   return useMemo<ClipWorkspace>(() => ({
     items, media, selectedId, uploading, render, renderStale: Boolean(render && render.signature !== signature),
-    onSelect: setSelectedId, onAddFiles: (files, position, insert = false) => void addFiles(files, position, insert), onCancelUpload: () => uploadAbort.current?.abort(),
+    onSelect: setSelectedId, onAddFiles: (files, position, insert = false) => void addFiles(files, position, insert), onCancelUpload: () => uploadAbort.current?.abort(), onAddEffect: addEffect,
     onChange: change, onToggleInsert: toggleInsert, onRemove: remove, onSplit: split, onDuplicate: duplicate,
     history: { undo: history.undo === null ? null : { at: history.undo, run: undo }, redo: history.redo === null ? null : { at: history.redo, run: redo }, changedAt: history.changedAt },
     onRender: () => void startRender(), onCancelRender: cancelRender,
-  }), [items, media, selectedId, uploading, render, signature, history, addFiles, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
+  }), [items, media, selectedId, uploading, render, signature, history, addFiles, addEffect, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
 }

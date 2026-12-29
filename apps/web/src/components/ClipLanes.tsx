@@ -1,11 +1,15 @@
 import { useRef } from 'react';
-import { Clapperboard, Film, Music } from 'lucide-react';
+import { Clapperboard, Film, Image, Music, Volume2 } from 'lucide-react';
 import { isInsert, layoutClipLanes, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import { added, time } from '../format';
 import { ALT } from '../platform';
 import { axisPercent } from '../timelineAxis';
 import { useClipDrag, type ClipDragProps } from './useClipDrag';
 import './TimelineClips.css';
+
+/** An effect is a sound like music, but it is looked for by another name. */
+const KINDS = { video: { name: '영상', Icon: Clapperboard }, audio: { name: '음악', Icon: Music }, image: { name: '이미지', Icon: Image }, effect: { name: '효과음', Icon: Volume2 } };
+const kindOf = (clip: ResolvedClip) => clip.effect ? 'effect' : clip.kind;
 
 const HINT = `양 끝을 드래그해 자르기 · ${ALT} + ← → 1프레임 · S 나누기 · Delete 지우기`;
 
@@ -17,19 +21,19 @@ export function ClipLanes({ label, ...props }: ClipDragProps & { /** Time shown 
   const lanes = useRef<ReturnType<typeof layoutClipLanes>>([]);
   if (!draggingId) lanes.current = layoutClipLanes(clips.filter(clip => !isInsert(clip)));
   const byId = new Map(clips.map(clip => [clip.id, clip]));
-  return <div className="vi-clip-lanes" ref={root} role="group" aria-label="얹은 음악과 영상">
+  return <div className="vi-clip-lanes" ref={root} role="group" aria-label="얹은 소리와 영상, 이미지">
     {lanes.current.map((lane, index) => <div className="vi-clip-lane" key={`${lane.kind}-${index}`} data-kind={lane.kind}>
       {lane.clips.map(({ id }) => {
         const clip = byId.get(id);
         if (!clip) return null;
-        const range = `${label(clip.frameIn)}–${label(clip.frameOut)}`, dragging = draggingId === id;
-        return <div key={id} className="vi-clip" role="button" tabIndex={disabled ? -1 : 0} data-kind={clip.kind} data-selected={selectedId === id} data-dragging={dragging}
-          aria-pressed={selectedId === id} aria-label={`${clip.kind === 'video' ? '영상' : '음악'} 클립 ${clip.name}, ${range}`}
+        const range = `${label(clip.frameIn)}–${label(clip.frameOut)}`, dragging = draggingId === id, kind = kindOf(clip), { name, Icon } = KINDS[kind];
+        return <div key={id} className="vi-clip" role="button" tabIndex={disabled ? -1 : 0} data-kind={kind} data-selected={selectedId === id} data-dragging={dragging}
+          aria-pressed={selectedId === id} aria-label={`${name} 클립 ${clip.name}, ${range}`}
           title={`${clip.name} · ${range}\n드래그해 옮기기 · ${HINT}`}
           style={{ left: axisPercent(axis, clip.frameIn), width: axisPercent(axis, clip.frameOut - clip.frameIn) }}
           {...dragEvents(clip)}
           onKeyDown={event => { if (event.key !== 'Enter' || event.nativeEvent.isComposing) return; event.preventDefault(); event.stopPropagation(); onSelect(id); }}>
-          {clip.kind === 'video' ? <Clapperboard size={12} aria-hidden="true"/> : <Music size={12} aria-hidden="true"/>}
+          <Icon size={12} aria-hidden="true"/>
           <span className="vi-clip-name">{dragging ? range : clip.name}</span>
           <i data-edge="start" aria-hidden="true"/><i data-edge="end" aria-hidden="true"/>
         </div>;

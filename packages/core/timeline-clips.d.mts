@@ -34,6 +34,7 @@ export function placeClip(clips: TimelineClip[], id: string, patch: ClipPatch, b
 export function insertChange(clip: ResolvedClip, sequence: Sequence): ClipChange;
 export function clipSignature(versionId: string, resolved: ResolvedClip[]): string;
 export function splitClip<T extends ClipPlacement>(clip: T, resolved: ResolvedClip, versionId: string, frame: number, sequence?: Sequence | null): { left: T; right: T } | null;
+export function activeAt(clip: Pick<ResolvedClip, 'frameIn' | 'frameOut'>, seconds: number): boolean;
 export function clipGain(clip: ResolvedClip, seconds: number): number;
 export function originalGain(clips: ResolvedClip[], seconds: number): number;
 export function originalGainRanges(clips: ResolvedClip[]): { frameIn: number; frameOut: number; gain: number }[];

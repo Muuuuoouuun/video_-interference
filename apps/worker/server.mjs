@@ -275,6 +275,12 @@ async function addClipMedia(req, res, name, workspace) {
  * Saves the whole clip list. Every edit, including undo, is one list the client computed with the shared rules, so
  * there is one place that validates. The revision keeps a second window from silently overwriting the first.
  */
+/** Built-in effects are heard before a project uses them, so their files are made when they are asked for. */
+async function effectSound(id) {
+  const effect = await prepareEffect(id, join(storageRoot, 'media'));
+  return effect ? { path: effect.path, mimeType: effect.media.mimeType, name: `${effect.media.name}.wav` } : null;
+}
+
 async function saveClips(input, workspace) {
   if (!input || !Array.isArray(input.clips) || !Number.isInteger(input.revision)) throw fail('클립 목록 형식이 유효하지 않습니다.');
   if (input.clips.length > CLIP_LIMIT) throw fail(`클립은 최대 ${CLIP_LIMIT}개까지 얹을 수 있습니다.`);
@@ -949,7 +955,7 @@ async function handleRequest(req, res) {
     const jobMatch = path.match(/^\/api\/jobs\/([\w-]+)$/);
     if (req.method === 'GET' && jobMatch) { const job = data.state?.jobs.find(j => j.id === jobMatch[1]); if (!job) throw fail('렌더 작업을 찾지 못했습니다.', 404); return json(res, 200, job); }
     const mediaMatch = path.match(/^\/media\/([\w-]+)$/);
-    if (['GET', 'HEAD'].includes(req.method) && mediaMatch) { const file = data.files[mediaMatch[1]]; if (!file?.path) throw fail('미디어를 찾지 못했습니다.', 404); return await streamFile(req, res, file, url); }
+    if (['GET', 'HEAD'].includes(req.method) && mediaMatch) { const file = data.files[mediaMatch[1]] ?? await effectSound(mediaMatch[1]); if (!file?.path) throw fail('미디어를 찾지 못했습니다.', 404); return await streamFile(req, res, file, url); }
     if (req.method === 'GET' && !path.startsWith('/api') && !path.startsWith('/media')) {
       const dist = join(root, 'dist'); let target = resolve(dist, `.${path}`);
       if (!target.startsWith(`${dist}/`) && target !== dist) throw fail('파일을 찾지 못했습니다.', 404);

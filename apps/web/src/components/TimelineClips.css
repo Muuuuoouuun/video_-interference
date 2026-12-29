@@ -1,7 +1,7 @@
 /* Laid music and video: the picture over the version's video, bars under the filmstrip, one settings row. */
 .vi-clip-stage { position: absolute; overflow: hidden; pointer-events: none; }
 .vi-clip-stage[data-covering="true"] { background: #000; }
-.vi-clip-stage > video { position: absolute; display: block; object-fit: contain; visibility: hidden; }
+.vi-clip-stage > :is(video, img) { position: absolute; display: block; object-fit: contain; visibility: hidden; }
 .vi-clip-unblock { position: absolute; left: 50%; bottom: 14px; z-index: 9; transform: translateX(-50%); max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border: 1px solid #414950; border-radius: 6px; background: rgb(20 24 28 / 94%); color: #eef1f3; font-size: 12px; }
 button.vi-clip-unblock { cursor: pointer; }
 .vi-clip-drop { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--accent); border-radius: 6px; background: rgb(20 24 28 / 72%); color: #fff; font-size: 12px; pointer-events: none; }
@@ -16,6 +16,8 @@ button.vi-clip-unblock { cursor: pointer; }
 .vi-clip { position: absolute; top: 2px; bottom: 0; display: flex; align-items: center; gap: 5px; min-width: 6px; padding: 0 10px; overflow: hidden; border: 1px solid var(--clip-line); border-radius: 4px; background: var(--clip-fill); color: var(--clip-ink); font-size: 11px; cursor: grab; touch-action: none; user-select: none; }
 .vi-clip[data-kind="audio"] { --clip-line: #8fc7b6; --clip-fill: #dff2ec; --clip-ink: #0d5c49; }
 .vi-clip[data-kind="video"] { --clip-line: #a9b6d8; --clip-fill: #e4e9f6; --clip-ink: #2f4478; }
+.vi-clip[data-kind="image"] { --clip-line: #dcb98a; --clip-fill: #faefdd; --clip-ink: #7a4a10; }
+.vi-clip[data-kind="effect"] { --clip-line: #d3aede; --clip-fill: #f6e9fa; --clip-ink: #6d2f80; }
 .vi-clip:hover { border-color: var(--clip-ink); }
 .vi-clip[data-selected="true"] { z-index: 2; border-color: var(--clip-ink); box-shadow: inset 0 0 0 1px var(--clip-ink); }
 .vi-clip[data-dragging="true"] { z-index: 3; cursor: grabbing; font-variant-numeric: tabular-nums; }

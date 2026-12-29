@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CLIP_POSITIONS, clipGain, clipSignature, clipsNear, createClipPlacement, dragClip, layoutClipLanes, originalGain, originalGainRanges, patchClipPlacement, placeRegion, planClipPlayback, regionPlacement, resolveClips, splitClip } from '../packages/core/timeline-clips.mjs';
+import { CLIP_POSITIONS, clipGain, clipSignature, clipsNear, createClipPlacement, dragClip, IMAGE_FRAMES, layoutClipLanes, originalGain, originalGainRanges, patchClipPlacement, placeRegion, planClipPlayback, regionPlacement, resolveClips, splitClip } from '../packages/core/timeline-clips.mjs';
+import { effectMedia, effectPlacement } from '../packages/core/sound-effects.mjs';
 
 const segment = (sourceIn, sourceOut, outputIn, outputOut) => ({ sourceIn, sourceOut, outputIn, outputOut, speed: 1, volume: 1 });
 const version = (id, durationFrames, timelineMap) => ({ id, assetId: 'asset', number: 1, status: 'ready', durationFrames, timelineMap });
@@ -125,4 +126,21 @@ test('picture-in-picture boxes hug the corner in the shape of the clip and read 
   }
   const corner = placeRegion('bottom-right', 0.35, tall);
   near(corner.x + corner.w, 0.97); near(corner.y + corner.h, 0.97); near(corner.w / corner.h, tall);
+});
+
+test('images and effects are laid by the same rules as music and video', () => {
+  const version = { id: 'v', durationFrames: 900, status: 'ready' }, logo = { id: 'logo', kind: 'image', name: '로고.png', mediaUrl: '/media/logo', durationFrames: IMAGE_FRAMES, hasAudio: false };
+  const placed = createClipPlacement({ mediaId: 'logo', versionId: 'v', startFrame: 100 }, logo, version);
+  assert.deepEqual([placed.durationFrames, placed.trimIn, placed.region], [120, 0, { x: 0, y: 0, w: 1, h: 1 }]);
+  assert.throws(() => createClipPlacement({ mediaId: 'logo', versionId: 'v', startFrame: 0, insert: true }, logo, version), /영상 클립에서만/);
+  const clip = { id: 'c', createdAt: '', ...placed }, [shown] = resolveClips([clip], [logo], [version], version);
+  assert.deepEqual([shown.kind, shown.frameIn, shown.frameOut, shown.region], ['image', 100, 220, { x: 0, y: 0, w: 1, h: 1 }]);
+  // It has no beginning of its own, so it can be drawn out to both sides, as far as the video goes.
+  assert.deepEqual(dragClip(shown, logo.durationFrames, 'start', -60, { durationFrames: 900 }), { startFrame: 40, trimIn: 0, durationFrames: 180 });
+  assert.equal(dragClip(shown, logo.durationFrames, 'end', 5000, { durationFrames: 900 }).durationFrames, 800);
+  const { left, right } = splitClip(clip, shown, 'v', 150); assert.deepEqual([left.durationFrames, right.durationFrames, right.trimIn, right.startFrame], [50, 70, 0, 150]);
+  // An effect is a sound: it needs no picture box, and many near each other never push an image out of the browser.
+  const ding = effectMedia('ding'), effects = Array.from({ length: 9 }, (_, index) => ({ id: `e${index}`, createdAt: '', ...createClipPlacement({ ...effectPlacement('ding', 100 + index * 12), versionId: 'v' }, ding, version) }));
+  const all = resolveClips([clip, ...effects], [logo, ding], [version], version); assert.equal(all.length, 10); assert.equal(all[1].effect, 'ding');
+  assert.deepEqual(layoutClipLanes(all).map(lane => lane.kind)[0], 'video'); const near = clipsNear(all, 0); assert.ok(near.some(item => item.id === 'c')); assert.equal(near.length, 5);
 });

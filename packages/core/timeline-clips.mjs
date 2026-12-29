@@ -145,7 +145,8 @@ export function splitClip(clip, resolved, versionId, frame, sequence = null) {
   };
 }
 
-const activeAt = (clip, seconds) => seconds >= clip.frameIn / FPS - 1e-6 && seconds < clip.frameOut / FPS - 1e-6;
+/** Whether the clip is on screen or heard at that time. */
+export const activeAt = (clip, seconds) => seconds >= clip.frameIn / FPS - 1e-6 && seconds < clip.frameOut / FPS - 1e-6;
 
 /** Linear fades, the same curve as the exporter's `afade` default. */
 export function clipGain(clip, seconds) {
@@ -195,13 +196,14 @@ export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPause
 
 /**
  * Clips worth keeping loaded: playing now or soon. A browser opens at most six connections to one server, so beyond
- * `limit` only the nearest ones load; clips playing at `frame` are always kept.
+ * `limit` only the nearest ones load; clips playing at `frame` are always kept. An image is loaded once and holds no
+ * connection, so all images near are kept.
  */
 export function clipsNear(clips, frame, { ahead = 20 * FPS, behind = 2 * FPS, limit = 4 } = {}) {
   const near = clips.filter(clip => frame >= clip.frameIn - ahead && frame < clip.frameOut + behind);
   const distance = clip => frame < clip.frameIn ? clip.frameIn - frame : frame >= clip.frameOut ? ahead + frame - clip.frameOut : 0;
-  const kept = new Set([...near].sort((a, b) => distance(a) - distance(b)).filter((clip, index) => index < limit || distance(clip) === 0));
-  return near.filter(clip => kept.has(clip));
+  const kept = new Set(near.filter(clip => clip.kind !== 'image').sort((a, b) => distance(a) - distance(b)).filter((clip, index) => index < limit || distance(clip) === 0));
+  return near.filter(clip => clip.kind === 'image' || kept.has(clip));
 }
 
 const REGION_MARGIN = 0.03;

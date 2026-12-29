@@ -49,7 +49,7 @@ export function ClipBar({ clips, resolved, position, frameAspect, disabled, onDr
   const file = clips.media.find(item => item.id === selected?.mediaId), aspect = file?.width && file.height ? file.width / file.height / frameAspect : 1;
   const region = selected?.region && !inserted ? regionPlacement(selected.region, aspect) : null;
   const canSplit = Boolean(selected && position > selected.frameIn && position < selected.frameOut);
-  return <div className="vi-clip-bar" role="group" aria-label="얹은 음악과 영상 설정">
+  return <div className="vi-clip-bar" role="group" aria-label="얹은 소리와 영상, 이미지 설정">
     {uploading ? <div className="vi-clip-status" role="status"><LoaderCircle size={14} className="spinning" aria-hidden="true"/><strong title={uploading.name}>{uploading.name}</strong>
       <span>{uploading.count > 1 ? `${uploading.index + 1}/${uploading.count} · ` : ''}{uploading.stage === 'sending' ? `가져오는 중 ${percent(uploading.progress)}` : '바로 재생할 수 있게 준비 중'}</span>
       <button type="button" onClick={clips.onCancelUpload}>취소</button></div>
@@ -64,12 +64,12 @@ export function ClipBar({ clips, resolved, position, frameAspect, disabled, onDr
         <button type="button" disabled={disabled} aria-pressed={!inserted} onClick={() => { if (inserted) clips.onToggleInsert(selected.id); }} title="원래 장면 위에 덮습니다. 영상 길이는 그대로입니다.">덮기</button>
         <button type="button" disabled={disabled} aria-pressed={inserted} onClick={() => { if (!inserted) clips.onToggleInsert(selected.id); }} title="장면 사이에 넣고 뒤 장면을 그만큼 밀어냅니다.">끼워 넣기</button>
       </span> : null}
-      {selected.hasAudio ? <Slider label="음량" value={selected.volume} disabled={disabled} onInput={volume => preview({ volume })} onCommit={onCommitDraft}/> : <span className="vi-clip-silent">소리 없는 영상</span>}
-      {inserted ? null : <Slider label="원본 소리" value={selected.originalVolume} disabled={disabled} onInput={originalVolume => preview({ originalVolume })} onCommit={onCommitDraft}/>}
+      {selected.hasAudio ? <Slider label="음량" value={selected.volume} disabled={disabled} onInput={volume => preview({ volume })} onCommit={onCommitDraft}/> : selected.kind === 'video' ? <span className="vi-clip-silent">소리 없는 영상</span> : null}
+      {inserted || selected.kind === 'image' ? null : <Slider label="원본 소리" value={selected.originalVolume} disabled={disabled} onInput={originalVolume => preview({ originalVolume })} onCommit={onCommitDraft}/>}
       {selected.hasAudio ? <><Fade label="서서히 켜기" value={selected.fadeIn} disabled={disabled} onChange={fadeIn => change({ fadeIn })}/><Fade label="서서히 끄기" value={selected.fadeOut} disabled={disabled} onChange={fadeOut => change({ fadeOut })}/></> : null}
       {region ? <label className="vi-clip-field"><span>화면</span><select value={region.position} disabled={disabled} onChange={event => { change({ region: placeRegion(event.target.value as ClipPosition, region.position === 'full' ? DEFAULT_SIZE : region.size, aspect) }); event.currentTarget.blur(); }}>{CLIP_POSITIONS.map(name => <option key={name} value={name}>{POSITIONS[name]}</option>)}</select></label> : null}
       {region && region.position !== 'full' ? <Slider label="크기" min={10} max={94} value={region.size} disabled={disabled} onInput={size => preview({ region: placeRegion(region.position, size, aspect) })} onCommit={onCommitDraft}/> : null}
     </div>
-    : <div className="vi-clip-status">{resolved.length ? <><strong>{[inserts ? `${inserts}개 끼움` : '', laid ? `${laid}개 얹음` : ''].filter(Boolean).join(' · ')}</strong><span>렌더 없이 바로 재생됩니다. 클립을 누르면 음량·위치를 바꿀 수 있습니다.</span></> : <span>이 버전에는 얹은 음악이나 영상이 없습니다.</span>}</div>}
+    : <div className="vi-clip-status">{resolved.length ? <><strong>{[inserts ? `${inserts}개 끼움` : '', laid ? `${laid}개 얹음` : ''].filter(Boolean).join(' · ')}</strong><span>렌더 없이 바로 재생됩니다. 클립을 누르면 음량·위치를 바꿀 수 있습니다.</span></> : <span>이 버전에는 얹은 소리·영상·이미지가 없습니다.</span>}</div>}
   </div>;
 }
