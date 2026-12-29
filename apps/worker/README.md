@@ -1,6 +1,6 @@
 # Local worker API
 
-Run `node apps/worker/server.mjs`. Node 25, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. `VI_PROXY_PRESET` selects the x264 preset of the review proxy only (default `superfast`; `veryfast` gives smaller proxies and slower imports); renders keep their own settings.
+Run `node apps/worker/server.mjs`. Node 25, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. The review copy is encoded with the settings of a finished movie (`MOVIE_ENCODER`), so that exports can copy untouched scenes from it. `VI_PROXY_PRESET` selects another x264 preset for it (`superfast` makes imports about 1.3 times as fast); exports then encode every changed part themselves.
 
 `GET /api/state` returns `BootstrapState` from `packages/core/types.ts`: a complete `AppState`, or `{empty:true, capabilities}` when no source is open. A missing sample does not prevent server startup; use `POST /api/assets` to initialize the workspace. Every frame range uses canonical 30 fps, with an exclusive out frame. Import keeps the uploaded source and creates a 30 fps proxy. Every render decodes that preserved source, rather than re-encoding a preceding output version. Versions retain immutable operation snapshots and source-to-output maps. A speed factor is absolute relative to source speed; the newest operation wins where speed or whole-track volume requests overlap. Cuts are additive; trim operations retain their intersection. Graphics in removed ranges disappear from output.
 
@@ -26,7 +26,7 @@ Graphic rasters use a content-keyed, atomically written PNG cache in `storage/jo
 
 Audio retains its original start offset relative to video in both the preview proxy and renders. Imports store `Asset.audioOffsetSeconds`; older assets without that field are probed from the preserved source when rendered. Positive offsets receive leading silence and negative offsets trim audio that preceded the video, using FFmpeg's [timestamp-aware resampler](https://ffmpeg.org/ffmpeg-resampler.html). A 1× segment uses audio passthrough after alignment, avoiding an unnecessary tempo filter. Proxy padding ends with the video rather than extending its duration.
 
-Clips (`AppState.clips`) are music and video laid over a version as a live layer. They never become edit operations and are not part of a version snapshot: the browser plays them in step with the version's own video, so no request encodes anything while clips are placed, moved or trimmed. `packages/core/timeline-clips.mjs` resolves placement, levels, fades and picture boxes for both the browser and the exporter. A clip keeps `versionId` and `startFrame` of the version it was placed on and follows its scene to other versions. A video with `insert: true` does not lie over the picture: it opens the version in front of `startFrame` (which may be the end of the version) and pushes the rest back. `packages/core/clip-sequence.mjs` maps version frames to that longer, joined timeline; comments, ranges and markers always stay in version frames. A clip that starts over inserted video stores `into`, its distance from the front of what is inserted at `startFrame`. `POST /api/clip-render` is the only step that combines them: `mode:'audio'` copies the encoded picture and mixes sound, `mode:'video'` renders the preserved source with the version's operations and lays the clips on top; with inserts the picture and sound are first opened at each cut, so the file is longer than the version. Only the latest combined file is kept, and `ClipRender.signature` tells whether it still matches the clips.
+Clips (`AppState.clips`) are music, video and images laid over a version as a live layer. They never become edit operations and are not part of a version snapshot: the browser plays them in step with the version's own video, so nobody waits for an encoder while clips are placed, moved or trimmed. `packages/core/timeline-clips.mjs` resolves placement, levels, fades and picture boxes for both the browser and the exporter. A clip keeps `versionId` and `startFrame` of the version it was placed on and follows its scene to other versions. A video with `insert: true` does not lie over the picture: it opens the version in front of `startFrame` (which may be the end of the version) and pushes the rest back. `packages/core/clip-sequence.mjs` maps version frames to that longer, joined timeline; comments, ranges and markers always stay in version frames. A clip that starts over inserted video stores `into`, its distance from the front of what is inserted at `startFrame`. `POST /api/clip-render` is the only step that combines them: `mode:'audio'` copies the encoded picture and mixes sound, `mode:'video'` renders the preserved source with the version's operations and lays the clips on top; with inserts the picture and sound are first opened at each cut, so the file is longer than the version. Only the latest combined file is kept, and `ClipRender.signature` tells whether it still matches the clips.
 
 | Endpoint | Request | Response |
 | --- | --- | --- |
@@ -43,9 +43,11 @@ Clips (`AppState.clips`) are music and video laid over a version as a live layer
 | `GET /api/jobs/:id` | — | `RenderJob` |
 | `POST /api/jobs/:id/cancel` | JSON `{}`; queued/running job only | HTTP 202 `RenderJob` with `cancelRequested:true` |
 | `PATCH /api/project` | JSON `{activeVersionId}`; completed version only | `Project` |
-| `POST /api/clip-media` | Raw music or video body; encoded `x-file-name` | `ClipMedia`. H.264 MP4, AAC and WAV are used as uploaded; other sound is unpacked to WAV and other video becomes H.264 once. Dropping the connection cancels it |
+| `POST /api/clip-media` | Raw music, video or image body; encoded `x-file-name` | `ClipMedia`. H.264 MP4, AAC and WAV are used as uploaded; other sound is unpacked to WAV and other video becomes H.264 once. Images are turned upright and kept with their transparency. Dropping the connection cancels it |
 | `PUT /api/clips` | JSON `{clips: TimelineClip[], revision}` | `{clips, clipRevision}`; replaces the whole list. 409 when `revision` is not the current `AppState.clipRevision` |
 | `POST /api/clip-render` | JSON `{versionId}` | `ClipRender`, HTTP 202. `GET` reads the latest one, `DELETE` cancels a running one |
+| `GET /api/movie-ahead` | — | `{on, state:'none'\|'waiting'\|'working'\|'ready'\|'full'\|'failed', share}`: how much of the MP4 of the version on screen is prepared. `PUT` with JSON `{on}` turns preparing on or off and is remembered |
+| `GET /media/effect_:id` | — | A built-in sound effect of `packages/core/sound-effects.mjs`, made when it is first asked for |
 | `GET /api/scan` | — | `{assetId, durationFrames, fps, levels, cuts}`: how loud each frame of the original is (dB, `null` without sound) and its estimated scene changes. Measured here once and cached in `sound/`; drives the timeline's waveform, the pause finder and the text for AI plans |
 | `GET/HEAD /media/:id` | Optional byte `Range`; `?download=1` adds download header | Stream with byte ranges |
 
@@ -69,36 +71,53 @@ When available, the initial project copies the repository-local `fixtures/demo.m
 
 Security: loopback binding, exact Host/Origin checks, cross-site request rejection, no permissive CORS, generated storage paths, no caller-provided commands or filesystem paths, image decoding validation, ffprobe media validation, subprocess argument arrays with no shell, and approval validation before rendering. SQLite persists the local project and immutable render snapshots. Interrupted jobs are marked failed on restart.
 
-## MP4 exports in parts
+## MP4 exports
 
-`renderVideo` (`engine.mjs`) hands an export to `writeMovie` (`movie.mjs`). `movieParts` (`movie-parts.mjs`) splits the
-finished picture into parts of up to 240 frames whose edges lie on fixed frames of the original, so an edit only changes
-the parts it touches and the ones behind it just move. Every part is one H.264 file in `storage/jobs/movie-parts/`,
-named after everything that decides how it looks: the source file, the scenes, captions and laid videos inside it, the
-encoder settings and the FFmpeg version. A part that exists is used again. The sound is written in one pass beside the
-parts, then everything is joined without encoding (`setts` puts each picture back on its exact frame).
+`renderVideo` (`engine.mjs`) hands an export to `writeMovie` (`movie.mjs`). It copies what nobody touched, encodes the
+rest in parts, mixes the sound and writes the file.
 
+1. **Copied scenes** (`movie-groups.mjs`). The review copy made at import has the settings of a finished movie, in closed
+   groups of 15 pictures. A group that is shown whole, at its own speed and with nothing over it is taken from it bit for
+   bit. What remains are the groups around a cut, under a caption or a laid clip, or with another speed.
+2. **Encoded parts** (`movie-parts.mjs`). Parts of up to 240 frames whose edges lie on fixed frames of the original, so an
+   edit only changes the parts it touches and the ones behind it just move. Every part is one H.264 file in
+   `storage/jobs/movie-parts/`, named after everything that decides how it looks: the source file, the scenes, captions and
+   laid clips inside it, the encoder settings and the FFmpeg version. A part that exists is used again.
+3. **Sound** (`movie-sound.mjs`). Mixed once, then encoded in pieces of 15 seconds side by side. A piece is named after its
+   samples, so after a change only what sounds different is encoded again.
+4. **Joining** (`mp4-join.mjs`). Reads only the indexes, writes the new one first and copies the bytes of pictures and
+   sound once. Parts whose encoder wrote another header are refused, and the movie is then made without the copy.
+
+- **Made ahead** (`movie-ahead.mjs`): 700 ms after the last change an encoder with the lowest priority makes what the MP4 of
+  the version on screen still lacks. A change halts it at once; what the change left alone goes on where it was. A proposal
+  nobody accepted is not prepared, and nothing is made with less than 3 GB of free disk. The MP4 itself is only written when
+  a person asks for it.
+- In a draft, captions and drawings lie over laid videos, as in the preview (`captionsOnTop`). In a finished version they are
+  part of the picture below.
 - Reading starts near the part (`-seek_timestamp`, `-copyts`) and pictures are numbered from the first one of the file,
   so a part shows the same frames as a run over the whole file. `tests/movie-parts-native.test.mjs` compares the two frame
   by frame for 30, 24 and 29.97 fps, uneven times, open GOPs, HEVC and a file that does not start at zero.
 - Containers without an exact index (such as MPEG-TS), and any part that ends up with the wrong number of frames, fall
-  back to one FFmpeg run over the original (`writeAtOnce`). `/api/render` always uses that run, because it measures scene
-  changes on the way.
+  back to one FFmpeg run over the original (`writeAtOnce`).
 - Parts are written under a temporary name and renamed, so a cancelled export leaves only finished parts, which the next
   one uses. About 2 GB are kept, the latest first. Deleting the folder is safe.
 - Half as many parts as cores run side by side, at most six, and fewer for pictures larger than 1080p. `partsAtOnce`
-  overrides that; `node scripts/benchmark-movie.mjs --video <file> --at-once 2,4,6` compares values on a computer.
+  overrides that; `node scripts/benchmark-movie.mjs --video <file> --at-once 2,4,6` compares values on a computer. The
+  script works from the original without a review copy, so it is slower than the app.
 - A version may have 300 scenes (`SEGMENT_LIMIT`). FFmpeg looks through all filters at every step, so the sound of many
   scenes is split in groups: 300 scenes of a ten-minute talk took 33 s before and 3.7 s now, with identical samples.
+- A video that was imported before 2026-12-29 has a copy with other settings. Its exports encode the changed parts as
+  before; importing it again makes the fast way available.
 
-Measured on 2026-12-29 in a 4-core Linux container (1080p, 24 s, two cuts, one speed change, three captions; old and new
-code taken in turns):
+Measured on 2026-12-29 through the running app in a 4-core Linux container (1080p, two cuts, one speed change, two
+captions; before is `1d21e86`; 24 s twice before and three times after, 2 min once each):
 
-| Export | Before | After |
-| --- | --- | --- |
-| First | 7.1–7.2 s | 7.4–7.6 s |
-| After changing one caption | 6.9–7.0 s | 2.8–2.9 s |
-| After one more cut | 6.6–6.9 s | 2.7–2.8 s |
+| Export | 24 s before | 24 s after | 2 min before | 2 min after |
+| --- | --- | --- | --- | --- |
+| First, right after the edits | 7.8–7.9 s | 3.8–4.4 s | 38.3 s | 15.2 s |
+| Right after changing one caption | 3.0 s | 1.4–1.7 s | 4.9 s | 3.7 s |
+| Right after one more cut | 2.9–3.1 s | 1.0–1.2 s | 3.6 s | 1.7 s |
+| A few seconds after a change | 3.0–3.2 s | 0.4 s | 5.2 s | 0.6 s |
 
 ## Still extraction and request reliability
 
@@ -136,8 +155,10 @@ Measured on 2026-10-28 in a 4-core Linux container (Node 22, FFmpeg 6.1) with
 
 The synthetic `testsrc2` source is not representative of real footage; the report is
 written to `storage/qa/upload-export/<label>.json`. Import time is dominated by the
-proxy encode itself; the default `superfast` preset measured 1.45× faster than
-`veryfast` on 60 s of this source with higher SSIM (0.9988 vs 0.9974) and larger files.
+proxy encode itself. These numbers belong to `superfast` at CRF 20, the default until
+2026-12-29. The copy now has the settings of a finished movie, which takes 1.2 to 1.4
+times as long (24 s of 1080p: 6.7–6.8 s before, 8.3–9.3 s now; 2 min: 31.3 s and 39.8 s)
+and is about half as large.
 
 JSON requests are limited to 2,000,000 actual bytes and decoded once, preserving
 Korean and emoji even when UTF-8 bytes span network chunks. Malformed UTF-8,

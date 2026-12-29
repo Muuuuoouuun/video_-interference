@@ -250,3 +250,27 @@ test('a picture that was cut out can be looked at without moving the playhead', 
   player.peek(180); await stage.run(100); void player.play(); await stage.run(30);
   assert.equal(Math.floor(first.currentTime * FPS), 99, 'playback starts at the playhead'); await stage.run(600); assert.ok(player.currentTime * FPS > 105); player.pause();
 });
+
+test('while the playhead is dragged pictures keep appearing with their captions, and the last one is the right one', async () => {
+  const { stage, player, first, seen } = await open(segments([0, 300], [600, 1200]), { seekMs: 70 }), told = [], pictures = [];
+  player.watch(frame => told.push(frame)); told.length = 0; seen.length = 0;
+  // The picture that was found, read before the player sends the element on.
+  const dispatch = first.dispatchEvent.bind(first);
+  first.dispatchEvent = event => { const picture = Math.floor(first.currentTime * FPS + 0.001), answer = dispatch(event); if (event.type === 'seeked') pictures.push([picture, told.at(-1)]); return answer; };
+  // A move every screen refresh, much quicker than a picture can be found, over the cut and on.
+  for (let step = 1; step <= 90; step++) { player.currentTime = step * 6 / FPS; await stage.run(1000 / 60); }
+  assert.ok(pictures.length >= 15, `${pictures.length} pictures in one and a half seconds`);
+  for (const [picture, frame] of pictures) assert.equal(picture, frame < 300 ? frame : frame + 300, 'the captions are those of the picture on screen');
+  assert.equal(seen.filter(type => type === 'seeked').length, 0, 'nobody is told that it is there before it is');
+  await stage.run(300);
+  assert.equal(Math.floor(first.currentTime * FPS + 0.001), 840); assert.equal(told.at(-1), 540); assert.equal(player.seeking, false); assert.equal(seen.filter(type => type === 'seeked').length, 1);
+  assert.ok(Math.abs(player.currentTime - 18) < 0.05);
+});
+
+test('playing right after a drag begins where the playhead was let go, and looking back at the same picture shows it', async () => {
+  const { stage, player, first } = await open(segments([0, 1200]), { seekMs: 80 });
+  player.currentTime = 5; await stage.run(20); player.currentTime = 12; void player.play().catch(() => {});
+  await stage.run(400); assert.ok(player.currentTime > 12 && player.currentTime < 12.5, `${player.currentTime}`); player.pause(); await stage.run(200);
+  player.peek(60); await stage.run(20); player.peek(90); await stage.run(10); player.peek(60); await stage.run(300);
+  assert.equal(Math.floor(first.currentTime * FPS + 0.001), 60);
+});

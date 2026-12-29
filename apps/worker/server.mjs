@@ -317,7 +317,7 @@ function movieOf(workspace, version) {
   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
   const mode = version.live || clips.some(clip => clip.kind !== 'audio') ? 'video' : 'audio', copyPath = movieCopy(workspace.asset);
   // With a copy that exports can use, the pictures are taken from it and the sound is mixed from the preserved original.
-  return { resolved, clips, mode, copyPath, fromParts: mode === 'video' || Boolean(copyPath) };
+  return { resolved, clips, mode, copyPath, captionsOnTop: Boolean(version.live), fromParts: mode === 'video' || Boolean(copyPath) };
 }
 
 /** The movie of the version on screen, by the same rules as for its MP4: nothing is prepared that nobody made or accepted. */
@@ -326,7 +326,7 @@ function movieOnScreen() {
   if (!version) return null;
   let movie; try { movie = movieOf(workspace, version); } catch { return null; }
   if (!movie.fromParts) return null;
-  return { asset: workspace.asset, sourcePath: data.files[workspace.asset.id].sourcePath, copyPath: movie.copyPath, ops: structuredClone(data.snapshots[version.id] || []), clips: movie.clips, files: { ...data.files } };
+  return { asset: workspace.asset, sourcePath: data.files[workspace.asset.id].sourcePath, copyPath: movie.copyPath, ops: structuredClone(data.snapshots[version.id] || []), clips: movie.clips, captionsOnTop: movie.captionsOnTop, files: { ...data.files } };
 }
 
 /** Makes the one file to hand over: the version on screen, with its edits and clips. Nothing before this needs encoding. */
@@ -335,7 +335,7 @@ function createClipRender(input, workspace) {
   if (clipRenderController || rendering || attaching || feedbackExportTasks.size) throw fail('진행 중인 미디어 작업이 끝난 뒤 영상을 만들어 주세요.', 409);
   const version = readyVersion(workspace, input.versionId);
   if (!version) throw fail('영상을 만들 버전을 찾지 못했습니다.', 404);
-  const { resolved, clips, mode, copyPath, fromParts } = movieOf(workspace, version);
+  const { resolved, clips, mode, copyPath, captionsOnTop, fromParts } = movieOf(workspace, version);
   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
   const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode, status: 'running', progress: 0, createdAt: now() };
   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
@@ -349,7 +349,7 @@ function createClipRender(input, workspace) {
     try {
       if (!fromParts) await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
       // Whatever is edited is rendered from the preserved source and this version's operations, never from a re-encode.
-      else await renderVideo({ ...options, sourcePath, copyPath, ops: snapshot, files, begun: movieAhead.begun, workingDirectory: join(storageRoot, 'jobs', id) });
+      else await renderVideo({ ...options, sourcePath, copyPath, ops: snapshot, captionsOnTop, files, begun: movieAhead.begun, workingDirectory: join(storageRoot, 'jobs', id) });
       controller.signal.throwIfAborted();
       data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
       Object.assign(record, { status: 'completed', progress: 100, mediaUrl: `/media/${id}`, completedAt: now() });

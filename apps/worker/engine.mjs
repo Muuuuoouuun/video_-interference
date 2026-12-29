@@ -4,6 +4,7 @@ import { join, dirname } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
 import { CAPTION_FONT, CAPTION_REGION, captionLayout, captionSvg } from '../../packages/core/caption.mjs';
+import { sequencePieces } from '../../packages/core/clip-sequence.mjs';
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
 import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
 import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
@@ -193,7 +194,7 @@ async function batchGraphic(asset, group, directory) {
 }
 
 /** Everything an MP4 of one version is made from: its scenes, captions and drawings as pictures, clips and sound. */
-export async function movieInputs({ asset, sourcePath, ops, clips = [], files = {}, graphicCacheDirectory, signal }) {
+export async function movieInputs({ asset, sourcePath, ops, clips = [], captionsOnTop = false, files = {}, graphicCacheDirectory, signal }) {
   checkCancellation(signal);
   const timelineMap = compileTimeline(asset.durationFrames, ops);
   // Inserted videos make the combined export longer than the version itself.
@@ -222,17 +223,17 @@ export async function movieInputs({ asset, sourcePath, ops, clips = [], files = 
   clips = await Promise.all(clips.map(async clip => clip.kind === 'image' ? { ...clip, picture: await placeClipImage(clip, asset, graphicCacheDirectory) } : clip));
   const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
   const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
-  return { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, sound, diagnostics };
+  return { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, captionsOnTop, audioOffsetSeconds, sound, diagnostics };
 }
 
 /**
  * Writes one version, with clips where asked for, as an MP4. It is put together from parts that are kept for the next
  * export; originals that can only be read from their start are written in one run (`atOnce` asks for that).
  */
-export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], atOnce = false, partsAtOnce, begun, onProgress, signal }) {
+export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], captionsOnTop = false, atOnce = false, partsAtOnce, begun, onProgress, signal }) {
   checkCancellation(signal);
   await mkdir(workingDirectory, { recursive: true });
-  const { diagnostics, sound, ...inputs } = await movieInputs({ asset, sourcePath, ops, clips, files, graphicCacheDirectory, signal }), { timelineMap, durationFrames } = inputs;
+  const { diagnostics, sound, ...inputs } = await movieInputs({ asset, sourcePath, ops, clips, captionsOnTop, files, graphicCacheDirectory, signal }), { timelineMap, durationFrames } = inputs;
   const plan = { ...inputs, outputPath, workingDirectory, onProgress, signal }, renderStart = Date.now();
   let written = null;
   if (!atOnce) {
@@ -259,7 +260,7 @@ async function checkLength({ outputPath, durationFrames, signal }) {
 }
 
 /** The whole video in one FFmpeg run, read from the start of the original. */
-async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, onProgress, signal }) {
+async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, captionsOnTop, audioOffsetSeconds, outputPath, workingDirectory, onProgress, signal }) {
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
   let audioInput = 0, nextInput = 1;
   if (!asset.hasAudio) { args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); audioInput = 1; nextInput = 2; }
@@ -277,20 +278,22 @@ async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationF
   filter.push(`${timelineMap.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${count}:v=1:a=1[joined][outa]`);
   // Joined scenes can start a microsecond off, which is enough to show a caption or a laid video one frame early or late.
   filter.push('[joined]settb=1/30[basev]');
-  let label = 'basev';
-  for (let index = 0; index < graphics.length; index++) {
-    const graphic = graphics[index];
-    const enable = graphic.ranges.map(shownDuring).join('+');
+  let label = 'basev', sound = 'outa';
+  const layGraphics = place => graphics.forEach((graphic, index) => {
+    const enable = graphic.ranges.flatMap(place).map(shownDuring).join('+');
     filter.push(`[${label}][${firstGraphic + index}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat[graphic${index}]`);
     label = `graphic${index}`;
-  }
-  let sound = 'outa';
+  });
+  const above = captionsOnTop && clips.length > 0;
+  if (!above) layGraphics(range => range);
   // Clips are only passed for an explicit combined export; a version's own render never contains them.
   if (clips.length) {
     const opened = openSequence(sequence, { video: label, audio: sound });
     const graph = clipGraph(clips, { asset, durationFrames, firstInput: nextInput, video: opened.video, audio: opened.audio });
     args.push(...graph.args); filter.push(...opened.filters, ...graph.filters); label = graph.video; sound = graph.audio;
   }
+  // Inserted videos have opened the timeline by now; nothing of the scenes is shown while they run.
+  if (above) layGraphics(range => sequencePieces(sequence).map(piece => ({ frameIn: Math.max(range.frameIn, piece.frameIn) - piece.frameIn + piece.start, frameOut: Math.min(range.frameOut, piece.frameOut) - piece.frameIn + piece.start })).filter(part => part.frameIn < part.frameOut));
   const filterPath = join(workingDirectory, 'filters.txt');
   await writeFile(filterPath, filter.join(';\n'));
   args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), ...MOVIE_ENCODER, ...MOVIE_SOUND, '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);

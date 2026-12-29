@@ -49,7 +49,8 @@ export function createMovieAhead({ describe, directory, graphicDirectory, on = t
       if (!free) return await forget('full');
       settled = namesOf(plan); plan = next;
       left = [...lacking.parts, ...lacking.sound ? [{ name: next.mix.key, frames: 0, sound: true }] : []];
-      state = left.length ? 'working' : 'ready';
+      // Something changed while this was looked at. It waits for its own quiet, and until then nothing is ready.
+      state = timer ? 'waiting' : left.length ? 'working' : 'ready';
       if (job && !left.some(item => item.name === job.name)) await drop();
     } catch (error) {
       if (late()) return;

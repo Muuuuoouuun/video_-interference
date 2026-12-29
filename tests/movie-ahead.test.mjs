@@ -36,6 +36,12 @@ test('after a moment of quiet everything an MP4 lacks is made, one after another
   ahead.touch(); await until(() => ahead.status().state === 'ready', 'ready again'); assert.equal(encoders.length, 4, 'nothing is made twice');
 });
 
+test('an edit made while the plan is looked at is waited for before anything is called ready', async () => {
+  const { ahead, kept } = studio('a', 200); kept.add('song').add('a');
+  const looked = ahead.look(); ahead.touch(); await looked; assert.equal(ahead.status().state, 'waiting');
+  await until(() => ahead.status().state === 'ready', 'ready after the quiet');
+});
+
 test('an edit halts the encoder at once; what is still needed goes on, and the rest is thrown away', async () => {
   const { ahead, here, current, encoders, kept } = studio('a b c'); kept.add('song');
   ahead.touch(); const a = await current('a');

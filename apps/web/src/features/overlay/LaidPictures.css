@@ -17,3 +17,6 @@
 .vi-laid-box > b[data-corner="ne"] { right: 0; top: 0; cursor: nesw-resize; }
 .vi-laid-box > b[data-corner="sw"] { left: 0; bottom: 0; cursor: nesw-resize; }
 .vi-laid-box > b[data-corner="se"] { right: 0; bottom: 0; cursor: nwse-resize; }
+/* The bar that divides picture and timeline reaches a little into the picture. A corner under it could not be taken. */
+.vi-laid-box[data-fills="true"] > b { margin: 8px; }
+.vi-laid-box[data-low="true"] > b[data-corner^="s"] { margin-bottom: 8px; }

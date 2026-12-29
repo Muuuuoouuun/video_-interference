@@ -1,6 +1,8 @@
 /* Laid music and video: the picture over the version's video, bars under the filmstrip, one settings row. */
 .vi-clip-stage { position: absolute; overflow: hidden; pointer-events: none; }
 .vi-clip-stage[data-covering="true"] { background: #000; }
+/* An inserted video stands between two scenes, so nothing written over the scene in front of it stays. The MP4 does the same. */
+.vi-video-surface:has(.vi-clip-stage[data-covering="true"]) .vi-version-graphics { display: none; }
 .vi-clip-stage > :is(video, img) { position: absolute; display: block; object-fit: contain; visibility: hidden; }
 .vi-clip-unblock { position: absolute; left: 50%; bottom: 14px; z-index: 9; transform: translateX(-50%); max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border: 1px solid #414950; border-radius: 6px; background: rgb(20 24 28 / 94%); color: #eef1f3; font-size: 12px; }
 button.vi-clip-unblock { cursor: pointer; }

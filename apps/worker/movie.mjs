@@ -10,7 +10,7 @@ import { isKept, keptSound, MOVIE_SOUND, writeSound } from './movie-sound.mjs';
 import { joinMovie } from './mp4-join.mjs';
 import { mapLimit, unlessAborted } from './parallel.mjs';
 
-const FPS = 30, SOUND_RATE = 48_000, RENDERER = 'movie-parts-v1';
+const FPS = 30, SOUND_RATE = 48_000, RENDERER = 'movie-parts-v2';
 /** Closed groups of pictures at fixed places. Each can be taken out of a file on its own, and a player finds any picture quickly. */
 export const MOVIE_ENCODER = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', String(GROUP_FRAMES), '-keyint_min', String(GROUP_FRAMES), '-sc_threshold', '0'];
 /** Parts of earlier exports are kept up to this size, the latest first. */
@@ -60,16 +60,17 @@ function sceneTiming(scene, isLast) {
 }
 
 /** Everything that decides how a part looks, and nothing about where it stands in the video. */
-function partRecipe(part, { asset, source, graphics, clips }) {
+function partRecipe(part, { asset, source, graphics, clips, captionsOnTop }) {
   return {
     renderer: RENDERER, encoder: MOVIE_ENCODER, size: [asset.width, asset.height], frames: part.frames,
     source: source.identity, scenes: part.scenes,
     graphics: part.graphics.map(({ graphic, ranges }) => [graphics[graphic].key, graphics[graphic].x, graphics[graphic].y, ranges]),
     clips: part.clips.map(({ clip, from, range }) => clips[clip].picture ? [clips[clip].picture.key, clips[clip].picture.x, clips[clip].picture.y, range] : [clips[clip].identity, clips[clip].region, from, range]),
+    ...(captionsOnTop && part.graphics.length && part.clips.length ? { captionsOnTop } : {}),
   };
 }
 
-async function encodePart(part, { asset, source, graphics, clips }, { threads, quiet = true, onStart, signal, onProgress }) {
+async function encodePart(part, { asset, source, graphics, clips, captionsOnTop }, { threads, quiet = true, onStart, signal, onProgress }) {
   const { path, frames, scenes, gap } = part, size = `scale=${asset.width}:${asset.height},setsar=1`, filters = [];
   const from = gap ? 0 : Math.min(...scenes.map(scene => scene.from)), to = gap ? 1 : Math.max(...scenes.map(scene => scene.to));
   const opened = openPictures(source.path, source.clock, source.clock.first, from, to, 0), args = [...opened.args];
@@ -78,28 +79,30 @@ async function encodePart(part, { asset, source, graphics, clips }, { threads, q
   else {
     filters.push(`${opened.filter},${size}${scenes.length > 1 ? `,split=${scenes.length}` : ''}${scenes.map((_, index) => `[s${index}]`).join('')}`);
     scenes.forEach((scene, index) => filters.push(`[s${index}]trim=start_pts=${scene.from}:end_pts=${scene.to},${sceneTiming(scene, scene.to >= asset.durationFrames - 1)}[p${index}]`));
-    filters.push(scenes.length > 1 ? `${scenes.map((_, index) => `[p${index}]`).join('')}concat=n=${scenes.length}:v=1:a=0,settb=1/${FPS}[base]` : `[p0]settb=1/${FPS}[base]`);
+    // Joining takes a scene of a single picture for one that lasts two, and everything laid behind it would come late.
+    filters.push(scenes.length > 1 ? `${scenes.map((_, index) => `[p${index}]`).join('')}concat=n=${scenes.length}:v=1:a=0,settb=1/${FPS},setpts=N[base]` : `[p0]settb=1/${FPS}[base]`);
   }
   let input = 1, picture = 'base';
-  for (const { graphic, ranges } of part.graphics) {
+  const layGraphic = ({ graphic, ranges }) => {
     const { path: image, x, y } = graphics[graphic], next = `v${input}`;
     args.push('-threads', '1', '-i', image);
     filters.push(`[${picture}][${input}:v:0]overlay=x=${x}:y=${y}:enable='${ranges.map(shownDuring).join('+')}':eof_action=repeat[${next}]`);
     picture = next; input++;
-  }
-  for (const { clip, from: first, range } of part.clips) {
+  };
+  const layClip = ({ clip, from: first, range }) => {
     const { path: video, clock, region, picture: image } = clips[clip], length = range.frameOut - range.frameIn, next = `v${input}`;
     if (image) {
       args.push('-threads', '1', '-i', image.path);
       filters.push(`[${picture}][${input}:v:0]overlay=x=${image.x}:y=${image.y}:enable='${shownDuring(range)}':eof_action=repeat[${next}]`);
-      picture = next; input++; continue;
+      picture = next; input++; return;
     }
     const { scale, position } = clipPlace(region, asset), laid = openPictures(video, clock, clock.begins, first, first + length, input);
     args.push(...laid.args);
     filters.push(`${laid.filter},setpts=PTS-${first},${scale},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${length},setpts=PTS+${range.frameIn}[c${input}]`);
     filters.push(`[${picture}][c${input}]overlay=${position}:enable='${shownDuring(range)}':eof_action=pass[${next}]`);
     picture = next; input++;
-  }
+  };
+  if (captionsOnTop) { part.clips.forEach(layClip); part.graphics.forEach(layGraphic); } else { part.graphics.forEach(layGraphic); part.clips.forEach(layClip); }
   const partial = `${path}.${randomUUID()}.tmp`;
   try {
     const report = await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-copyts', ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames), ...MOVIE_ENCODER, '-threads', String(threads), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial], { durationSeconds: frames / FPS, onProgress, onStart, quiet, signal });
@@ -125,14 +128,15 @@ export async function tidyMovie({ parts, mix, directory }) {
  * What an MP4 is put together from and where that is kept. Nothing is encoded, so it can be asked after every edit.
  * `copy` is a file with every picture of the original, encoded as MOVIE_ENCODER says: whatever no edit touches is taken
  * from it, so even a first export only encodes what was edited. Null when the original has to be read from its start.
+ * `captionsOnTop`: a draft's captions are read over laid videos too; in a finished version they are part of its picture.
  */
-export async function planMovie({ asset, sourcePath, copy, timelineMap, sequence, graphics, clips, sound, directory, signal }) {
+export async function planMovie({ asset, sourcePath, copy, timelineMap, sequence, graphics, clips, captionsOnTop = false, sound, directory, signal }) {
   const shown = clips.filter(clip => clip.kind !== 'audio');
   const [clock, version, ...laid] = await Promise.all([pictureClock(sourcePath, { signal }), toolVersion(), ...shown.map(clip => clip.picture ? null : pictureClock(clip.path, { signal }))]);
   if (!clock || laid.some((item, index) => !item && !shown[index].picture)) return null;
   await mkdir(directory, { recursive: true });
   const context = {
-    asset, graphics, source: { path: sourcePath, clock, identity: await identity(sourcePath) },
+    asset, graphics, captionsOnTop, source: { path: sourcePath, clock, identity: await identity(sourcePath) },
     clips: await Promise.all(shown.map(async (clip, index) => ({ ...clip, clock: laid[index], identity: await identity(clip.path) }))),
   };
   const pieces = copy ? movieGroups(timelineMap, sequence, { sourceFrames: asset.durationFrames, graphics: graphics.flatMap(({ ranges }) => ranges), clips: context.clips }) : movieParts(timelineMap, sequence);

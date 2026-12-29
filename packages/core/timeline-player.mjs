@@ -59,6 +59,12 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
   let peeking = false;
   /** The element on screen and the time it was sent to, until it plays. Only a seek shows exactly that picture. */
   let standing = { element: null, time: 0 };
+  /**
+   * The newest place asked for while the element is still searching for an earlier one, whose version frame is `sought`.
+   * A search that is broken off never shows its picture, so while the playhead is dragged nothing would ever appear: the
+   * one under way finishes first.
+   */
+  let wanted = null, sought = -1;
   let startSeconds = TYPICAL_START, seekSeconds = TYPICAL_SEEK;
   let handle = null, timer = null, moving = null, watcher = null, shownFrame = -1;
 
@@ -218,14 +224,29 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
       if (element.readyState >= HAVE_CURRENT_DATA) { seeking = false; applySettings(); prepare(); report(); emit('seeking', 'seeked'); return; }
     }
     seeking = true; emit('seeking');
-    send(element, target);
+    send(element, target, frame);
   }
-  function send(element, time) { standing = { element, time }; element.currentTime = time; }
+  function send(element, time, frame = -1) {
+    const under = element.seeking && standing.element === element;
+    standing = { element, time }; wanted = under ? { time, frame } : null;
+    if (!under) { sought = frame; element.currentTime = time; }
+  }
+  /** The picture of the last search is on screen; goes on to where the playhead is by now. */
+  function follow() {
+    const next = wanted, element = screen();
+    wanted = null;
+    if (!next || Math.abs(element.currentTime - next.time) < 0.0005) return false;
+    sought = next.frame; element.currentTime = next.time;
+    return true;
+  }
 
   const handlers = {
     loadedmetadata() { if (runs.length) go(held); dispatch('loadedmetadata'); },
     seeked() {
       if (screen().seeking) return;
+      // Captions belong to the picture that is seen, also when the playhead has moved on since.
+      if (wanted && watcher && sought >= 0 && sought !== shownFrame) { shownFrame = sought; watcher(sought); }
+      if (follow()) return;
       if (settling) { settling = false; return; }
       if (peeking) return;
       seeking = false; applySettings(); prepare();
@@ -240,6 +261,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
     play() { if (!playing) screen().pause(); },
   };
   function listen(index, element) {
+    if (index === front) wanted = null;
     detach[index]?.(); detach[index] = null; elements[index] = element;
     if (!element) return;
     const removers = FORWARDED.map(name => {
@@ -283,7 +305,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
       if (playing || !element || element.readyState < HAVE_METADATA) return;
       if (sourceFrame === null) { if (peeking) go(held); return; }
       const time = sourceFrame / FPS + INSIDE_FRAME;
-      peeking = true; if (Math.abs(element.currentTime - time) > 0.0005) send(element, time);
+      peeking = true; if (wanted || Math.abs(element.currentTime - time) > 0.0005) send(element, time);
     },
     destroy() { stop(); dismiss(); playing = false; watcher = null; listen(0, null); listen(1, null); },
     /** Called with the version frame on screen whenever it changes. */
@@ -295,7 +317,8 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
       if (!element) return Promise.reject(new DOMException('재생할 영상이 없습니다.', 'InvalidStateError'));
       if (ended) go(0); else if (peeking) go(held);
       if (!playing) { playing = true; emit('play'); }
-      standing = { element: null, time: 0 };
+      // Never starts from a place that is only passed on the way.
+      follow(); standing = { element: null, time: 0 };
       if (other && runs[run + 1]) other.dataset.front = 'next';
       if (runs.length > 1 && other && !blessed.has(other)) {
         // Safari lets a video start later by itself only if a click has started it before.

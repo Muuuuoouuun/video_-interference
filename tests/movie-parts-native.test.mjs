@@ -97,3 +97,15 @@ test('scenes after the end of the sound stay silent, and hundreds of scenes keep
   // The first 150 frames carry sound and 49 of them are cut out: 101 frames, 3.4 seconds, are left.
   assert.ok(loudest(0, 3.3) > 1000); assert.equal(loudest(4, 17), 0); assert.ok(Math.abs(samples.length / 48000 - 530 / 30) < 0.05);
 });
+
+test('a caption stays on its pictures behind scenes of a single picture', { timeout: 240_000 }, async () => {
+  await run(ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x204060:size=320x180:rate=30', '-frames:v', '150', '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', at('plain.mp4')]);
+  const asset = { durationFrames: 150, fps: 30, width: 320, height: 180, hasAudio: false, audioOffsetSeconds: 0 }, white = op('overlay', [[80, 100]], { kind: 'box', color: '#ffffff' }, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 });
+  // Pictures 40 and 61 stay alone between two cuts each; the 58 pictures cut out in front of it move the box to 22.
+  const ops = [op('cut', [[20, 40], [41, 61], [62, 80]]), white];
+  for (const [name, options] of [['parts', {}], ['whole', { atOnce: true }]]) {
+    const outputPath = at(`single-${name}.mp4`), result = await renderVideo({ asset, sourcePath: at('plain.mp4'), ops, outputPath, workingDirectory: at('single', name), ...options }); assert.equal(result.durationFrames, 92);
+    const raw = `${outputPath}.gray`; await run(ffmpegPath, ['-y', '-v', 'error', '-i', outputPath, '-f', 'rawvideo', '-pix_fmt', 'gray', raw]); const data = await readFile(raw);
+    const shown = Array.from({ length: 92 }, (_, frame) => frame).filter(frame => data[(frame * 180 + 90) * 320 + 83] > 200); assert.deepEqual([shown[0], shown.at(-1), shown.length], [22, 41, 20], name);
+  }
+});

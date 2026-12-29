@@ -75,3 +75,19 @@ test('an image is laid where the preview shows it, for exactly its frames, in pa
     assert.ok(red(50, 210, 135) < 80 && red(50, 270, 135) < 80 && red(50, 240, 80) < 80 && red(50, 240, 95) > 150 && red(50, 240, 176) > 150, `${name}: its place`);
   }
 });
+
+test('a draft keeps its captions readable over a laid video, never over an inserted one', { timeout: 240_000 }, async () => {
+  const film = (color, name, frames) => run(ffmpegPath, ['-y', '-v', 'error', '-f', 'lavfi', '-i', `color=c=${color}:size=320x180:rate=30`, '-frames:v', String(frames), '-c:v', 'libx264', '-crf', '10', '-pix_fmt', 'yuv420p', at(name)]);
+  await Promise.all([film('0x204060', 'below.mp4', 120), film('0xd02020', 'over.mp4', 60), film('0x20a020', 'between.mp4', 20)]);
+  const asset = { durationFrames: 120, fps: 30, width: 320, height: 180, hasAudio: false, audioOffsetSeconds: 0 }, whole = { x: 0, y: 0, w: 1, h: 1 };
+  // White is shown on pictures 40 to 80 of the version; a video is pushed in at 60 and another one lies over 30 to 50.
+  const box = { id: 'box', type: 'overlay', status: 'approved', sourceRanges: [{ frameIn: 40, frameOut: 80 }], params: { kind: 'box', color: '#ffffff' }, region: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } };
+  const clips = [clip({ id: 'over', kind: 'video', hasAudio: false, path: at('over.mp4'), frameIn: 30, frameOut: 50, region: whole }), clip({ id: 'between', kind: 'video', hasAudio: false, path: at('between.mp4'), insertAt: 60, frameIn: 60, frameOut: 80, region: whole })];
+  const options = { asset, sourcePath: at('below.mp4'), ops: [box], clips, workingDirectory: at('jobs', 'order') };
+  const [draft] = await Promise.all([renderVideo({ ...options, captionsOnTop: true, outputPath: at('draft.mp4') }), renderVideo({ ...options, captionsOnTop: true, atOnce: true, outputPath: at('draft-whole.mp4') }), renderVideo({ ...options, outputPath: at('finished.mp4') })]);
+  assert.ok(draft.diagnostics.parts);
+  const look = async name => { const raw = at(`${name}.rgb`); await run(ffmpegPath, ['-y', '-v', 'error', '-i', at(name), '-f', 'rawvideo', '-pix_fmt', 'rgb24', raw]); const data = await readFile(raw); assert.equal(data.length, 140 * 320 * 180 * 3); return [35, 45, 55, 70, 85, 99, 100].map(frame => { const [r, g, b] = data.subarray((frame * 180 * 320 + 90 * 320 + 83) * 3); return r > 200 && g > 200 && b > 200 ? 'white' : r > 150 ? 'red' : g > 120 ? 'green' : 'blue'; }); };
+  const shown = ['red', 'white', 'white', 'green', 'white', 'white', 'blue'];
+  assert.deepEqual(await look('draft.mp4'), shown); assert.deepEqual(await look('draft-whole.mp4'), shown);
+  assert.deepEqual(await look('finished.mp4'), ['red', 'red', 'white', 'green', 'white', 'white', 'blue'], 'in a finished version the caption belongs to the picture below');
+});

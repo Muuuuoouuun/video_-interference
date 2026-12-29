@@ -86,7 +86,7 @@ export function LaidPictures({ view }: { view: WorkspaceView }) {
   const events = { onPointerMove: move, onPointerUp: end, onPointerCancel: cancel, onLostPointerCapture: cancel };
   return <div className="vi-laid" ref={root} style={picture}>
     <i data-guide="x" hidden/><i data-guide="y" hidden/>
-    {held.map(clip => <div key={clip.id} data-box className="vi-laid-box" data-selected={clip.id === selectedId} data-fills={fills(clip.region)} role="button" tabIndex={0} style={boxOf(clip.region)}
+    {held.map(clip => <div key={clip.id} data-box className="vi-laid-box" data-selected={clip.id === selectedId} data-fills={fills(clip.region)} data-low={clip.region.y + clip.region.h > 0.98} role="button" tabIndex={0} style={boxOf(clip.region)}
       aria-label={`${clip.name} 화면 위치`} title="끌어서 옮기기 · 모서리를 끌어 크기 바꾸기 · Alt를 누르면 자유롭게" onPointerDown={event => begin(event, clip, null)} onKeyDown={event => nudge(event, clip)} {...events}>
       {clip.id === selectedId ? CORNERS.map(corner => <b key={corner} data-corner={corner} onPointerDown={event => begin(event, clip, corner)}/>) : null}
     </div>)}
