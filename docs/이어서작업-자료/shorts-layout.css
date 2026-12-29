@@ -1,0 +1,11 @@
+/* Shorts layout by styles alone, tried in the running app (see map-web.md, section 8). `data-layout="shorts"` goes on `.editor-layout`;
+   --shorts-video is the width of the video column: content height times the shape of the video, plus 24px. */
+@media (min-width: 901px) {
+  .editor-layout[data-layout=shorts] { grid-template-columns: var(--project-width) var(--shorts-video) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .editor-layout[data-layout=shorts] > .version-rail { grid-column: 1; grid-row: 1 / 3; }
+  .editor-layout[data-layout=shorts] > .workspace-shell, .editor-layout[data-layout=shorts] .vi-workspace:not(:fullscreen), .editor-layout[data-layout=shorts] .vi-workspace:not(:fullscreen) .vi-vertical-workspace { display: contents; }
+  .editor-layout[data-layout=shorts] .vi-viewer-region { grid-column: 2; grid-row: 1 / 3; padding: 12px 12px 8px; }
+  .editor-layout[data-layout=shorts] .vi-timeline-dock { grid-column: 3; grid-row: 2; height: auto; padding: 0 16px 8px; border-left: 1px solid var(--border); overflow: visible; }
+  .editor-layout[data-layout=shorts] > .request-rail { grid-column: 3; grid-row: 1; }
+  .editor-layout[data-layout=shorts] > .workspace-resize-handle, .editor-layout[data-layout=shorts] .vi-vertical-resize-handle { display: none; }
+}

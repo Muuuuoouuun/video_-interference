@@ -1,0 +1,376 @@
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/VersionVideo.tsx b/apps/web/src/components/VersionVideo.tsx
+--- a/apps/web/src/components/VersionVideo.tsx	2026-12-29 09:05:06.553888805 +0000
++++ b/apps/web/src/components/VersionVideo.tsx	2026-12-29 09:40:18.736845273 +0000
+@@ -4,6 +4,7 @@
+ import { fileTimeline, isShownAt, playbackRuns } from '../../../../packages/core/live-version.mjs';
+ import { createTimelinePlayer, type TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
+ import { mediaAmplifier } from '../mediaAmplifier';
++import { createSceneSound } from '../sceneSound';
+ import './VersionVideo.css';
+ 
+ interface Handlers {
+@@ -36,7 +37,7 @@
+  * edits, with its captions laid over. Both share one player, so going from one step to the next loads nothing.
+  */
+ export function VersionVideo({ version, asset, playerRef, label, frame, muted = false, style, onClick, hiddenEditId, ...handlers }: Props) {
+-  const [player] = useState(() => createTimelinePlayer({ amplify: mediaAmplifier }));
++  const [sound] = useState(createSceneSound), [player] = useState(() => createTimelinePlayer({ amplify: mediaAmplifier, sound }));
+   const first = useRef<HTMLVideoElement>(null), second = useRef<HTMLVideoElement>(null), layers = useRef<HTMLDivElement>(null);
+   const latest = useRef(handlers);
+   latest.current = handlers;
+@@ -56,7 +57,7 @@
+   }, [player]);
+   useLayoutEffect(() => { player.attach(first.current, second.current); }, [player, paired]);
+   // A version never changes, so refreshing the app's data must not disturb what is playing.
+-  useLayoutEffect(() => { player.load({ timelineMap: fileTimeline(version), durationFrames: version.durationFrames, frame }); }, [player, version.id, version.mediaUrl]);
++  useLayoutEffect(() => { sound.configure(`/api/scene-sound/${asset.id}`, fileTimeline(version), version.durationFrames); player.load({ timelineMap: fileTimeline(version), durationFrames: version.durationFrames, frame }); }, [player, version.id, version.mediaUrl]);
+   useLayoutEffect(() => { player.muted = muted; }, [player, muted]);
+   useLayoutEffect(() => {
+     if (!graphics?.length) { player.watch(null); return; }
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/mixer.ts b/apps/web/src/mixer.ts
+--- a/apps/web/src/mixer.ts	2026-12-29 09:05:06.553312925 +0000
++++ b/apps/web/src/mixer.ts	2026-12-29 09:42:48.111106734 +0000
+@@ -1,6 +1,6 @@
+ let context: AudioContext | null = null;
+ /** The browser's mixer. One for the whole app; it needs a click or a key before it may be heard. */
+-export function mixer() { return context ??= new AudioContext(); }
++export function mixer() { return context ??= new AudioContext({ sampleRate: 48000 }); }
+ if (typeof window !== 'undefined') {
+   const wake = () => { if (mixer().state === 'suspended') void mixer().resume(); };
+   for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, wake, { capture: true, passive: true });
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/sceneSound.ts b/apps/web/src/sceneSound.ts
+--- a/apps/web/src/sceneSound.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/apps/web/src/sceneSound.ts	2026-12-29 09:42:48.116974352 +0000
+@@ -0,0 +1,84 @@
++import type { TimelineSegment } from '../../../packages/core/types';
++import { mixer } from './mixer';
++
++/** The original's sound is taken in stretches of this many samples. */
++const RATE = 48000, FRAME = RATE / 30, CHUNK = 5 * RATE;
++/** Sound is handed over this long before its turn, and begins this long after it was asked for. */
++const AHEAD = 1.5, LEAD = 0.015, RELEASE = 0.005;
++interface Chunk { buffer: AudioBuffer | null; ready: Promise<unknown> }
++interface Part { source: AudioBufferSourceNode; level: GainNode; until: number }
++
++/** Smooth time of the mixer as it is heard: the browser's own readings step a little. */
++function heardClock() {
++  let offsets: number[] = [];
++  return () => {
++    const context = mixer(), stamp = context.getOutputTimestamp?.(), now = performance.now() / 1000;
++    const reading = stamp?.performanceTime && stamp.contextTime ? stamp.contextTime - stamp.performanceTime / 1000 : context.currentTime - (context.outputLatency || context.baseLatency || 0) - now;
++    if (offsets.length && Math.abs(reading - offsets[offsets.length - 1]) > 0.05) offsets = [];
++    offsets.push(reading); if (offsets.length > 60) offsets.shift();
++    return now + [...offsets].sort((left, right) => left - right)[offsets.length >> 1];
++  };
++}
++
++/**
++ * Plays the sound of a draft from decoded samples, every scene cut on its sample, and is the clock for the picture.
++ * A media element changes its sound only for what it has not handed to the loudspeaker yet, so at a cut the part that
++ * was taken out went on for some 70 ms while the next scene began that much too late.
++ */
++export function createSceneSound() {
++  const chunks = new Map<number, Chunk>(), heard = heardClock(), out = mixer().createGain(); out.connect(mixer().destination);
++  let url = '', timeline: TimelineSegment[] = [], end = 0, parts: Part[] = [], running = false, volume = 1, muted = false;
++  /** The mixer's time of sample `from` of the version. Everything else is counted from here, so nothing ever drifts apart. */
++  let anchor = 0, from = 0, next = 0, late = 0;
++  const load = (index: number) => {
++    const known = chunks.get(index); if (known) return known;
++    const chunk: Chunk = { buffer: null, ready: Promise.resolve() }, first = index * CHUNK * 4; chunks.set(index, chunk);
++    chunk.ready = fetch(url, { headers: { Range: `bytes=${first}-${first + CHUNK * 4 - 1}` } }).then(answer => { if (!answer.ok) throw new Error(String(answer.status)); return answer.arrayBuffer(); }).then(bytes => {
++      const samples = new Int16Array(bytes, 0, bytes.byteLength >> 1), count = samples.length >> 1; if (!count) return;
++      const buffer = mixer().createBuffer(2, count, RATE), left = buffer.getChannelData(0), right = buffer.getChannelData(1);
++      for (let i = 0; i < count; i++) { left[i] = samples[i * 2] / 32768; right[i] = samples[i * 2 + 1] / 32768; }
++      chunk.buffer = buffer;
++    }).catch(() => { chunks.delete(index); });
++    return chunk;
++  };
++  const place = (sample: number) => { const frame = sample / FRAME, piece = timeline.find(item => frame >= item.outputIn && frame < item.outputOut); return piece ? { piece, source: Math.round(piece.sourceIn * FRAME + sample - piece.outputIn * FRAME), until: piece.outputOut * FRAME } : null; };
++  const level = () => { out.gain.value = muted ? 0 : volume; };
++  function sync() {
++    const context = mixer(), now = context.currentTime, horizon = from + (now - anchor + AHEAD) * RATE;
++    parts = parts.filter(part => part.until > now);
++    while (next < Math.min(horizon, end)) {
++      const at = place(next); if (!at) return;
++      const index = Math.floor(at.source / CHUNK), inside = at.source - index * CHUNK, chunk = load(index);
++      if (!chunk.buffer) return;
++      let count = Math.min(at.until - next, chunk.buffer.length - inside), skip = 0, when = anchor + (next - from) / RATE;
++      if (count <= 0) return;
++      // It came too late: go on where the sound should be by now.
++      if (when < now + 0.002) { skip = Math.min(count, Math.ceil((now + 0.002 - when) * RATE)); when += skip / RATE; late += skip; }
++      if (count > skip) {
++        const source = context.createBufferSource(), gain = context.createGain(); source.buffer = chunk.buffer; gain.gain.value = at.piece.volume;
++        source.connect(gain).connect(out); source.start(Math.round(when * RATE) / RATE, (inside + skip) / RATE, (count - skip) / RATE); source.onended = () => gain.disconnect();
++        parts.push({ source, level: gain, until: when + (count - skip) / RATE });
++      }
++      next += count;
++      // The stretch behind the next cut is fetched well before it is needed.
++      const following = place(next); if (following) load(Math.floor(following.source / CHUNK));
++    }
++  }
++  const api = {
++    get running() { return running; }, get late() { return late / RATE; },
++    configure(file: string, map: TimelineSegment[], frames: number) { if (file !== url) { url = file; chunks.clear(); } timeline = map; end = frames * FRAME; },
++    /** Whether everything for a start at this second is here; asks for it if not. */
++    ready(seconds: number) { const at = place(Math.round(seconds * RATE)); if (!at || !url) return false; if (mixer().state === 'suspended') void mixer().resume(); const index = Math.floor(at.source / CHUNK), chunk = load(index); if ((index + 1) * CHUNK < (timeline.at(-1)?.sourceOut ?? 0) * FRAME) load(index + 1); return Boolean(chunk.buffer); },
++    start(seconds: number) { const context = mixer(); if (context.state !== 'running') return; anchor = Math.round((context.currentTime + LEAD) * RATE) / RATE; from = next = Math.round((seconds + LEAD) * RATE); running = true; level(); sync(); },
++    sync,
++    /** Version second that is heard right now. */
++    position() { return Math.max(from / RATE - LEAD, (from + (heard() - anchor) * RATE) / RATE); },
++    stop() { if (!running) return; running = false; const now = mixer().currentTime; for (const { source, level: gain } of parts) { gain.gain.setTargetAtTime(0, now, RELEASE / 3); source.stop(now + RELEASE * 2); } parts = []; },
++    get volume() { return volume; }, set volume(value: number) { volume = value; level(); },
++    get muted() { return muted; }, set muted(value: boolean) { muted = value; level(); },
++    destroy() { api.stop(); setTimeout(() => out.disconnect(), 50); },
++  };
++  (window as { __scene?: unknown }).__scene = api;
++  return api;
++}
++export type SceneSound = ReturnType<typeof createSceneSound>;
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/server.mjs b/apps/worker/server.mjs
+--- a/apps/worker/server.mjs	2026-12-29 09:59:50.972027186 +0000
++++ b/apps/worker/server.mjs	2026-12-29 10:01:59.543021442 +0000
+@@ -1,7 +1,7 @@
+ import http from 'node:http';
+ import { randomUUID } from 'node:crypto';
+ import { createReadStream, createWriteStream } from 'node:fs';
+-import { access, mkdir, copyFile, stat, rm, readFile, writeFile } from 'node:fs/promises';
++import { access, mkdir, copyFile, stat, rm, readFile, rename, writeFile } from 'node:fs/promises';
+ import { pipeline } from 'node:stream/promises';
+ import { Transform } from 'node:stream';
+ import { dirname, join, resolve, extname, basename, relative } from 'node:path';
+@@ -678,6 +678,16 @@
+   return job;
+ }
+ 
++/** The original's sound as plain samples, 48 kHz stereo, so the page can take any stretch of it and cut it on the sample. */
++const scenePcms = new Map();
++function scenePcm(assetId) {
++  if (scenePcms.has(assetId)) return scenePcms.get(assetId);
++  const file = data.files[assetId]; if (!file?.previewPath) throw fail('미디어를 찾지 못했습니다.', 404);
++  const path = join(storageRoot, 'sound', `${assetId}.pcm`), frames = data.state.asset.durationFrames;
++  const made = (async () => { try { await stat(path); return path; } catch { /* Not made yet. */ } await mkdir(join(storageRoot, 'sound'), { recursive: true }); const began = Date.now(); await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-i', file.previewPath, '-map', '0:a:0', '-af', `aresample=48000:async=1:first_pts=0,apad=whole_dur=${frames / 30},atrim=duration=${frames / 30}`, '-ac', '2', '-f', 's16le', `${path}.part`]); await rename(`${path}.part`, path); console.log('scene sound ready', Date.now() - began, 'ms'); return path; })();
++  scenePcms.set(assetId, made); made.catch(() => scenePcms.delete(assetId)); return made;
++}
++
+ async function streamFile(req, res, file, url) {
+   const metadata = await stat(file.path), size = metadata.size;
+   const headers = { 'content-type': file.mimeType, 'accept-ranges': 'bytes', 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=3600' };
+@@ -939,6 +949,8 @@
+     const jobMatch = path.match(/^\/api\/jobs\/([\w-]+)$/);
+     if (req.method === 'GET' && jobMatch) { const job = data.state?.jobs.find(j => j.id === jobMatch[1]); if (!job) throw fail('렌더 작업을 찾지 못했습니다.', 404); return json(res, 200, job); }
+     const mediaMatch = path.match(/^\/media\/([\w-]+)$/);
++    const sceneSound = path.match(/^\/api\/scene-sound\/([\w-]+)$/);
++    if (req.method === 'GET' && sceneSound) return await streamFile(req, res, { path: await scenePcm(sceneSound[1]), mimeType: 'application/octet-stream' }, url);
+     if (['GET', 'HEAD'].includes(req.method) && mediaMatch) { const file = data.files[mediaMatch[1]]; if (!file?.path) throw fail('미디어를 찾지 못했습니다.', 404); return await streamFile(req, res, file, url); }
+     if (req.method === 'GET' && !path.startsWith('/api') && !path.startsWith('/media')) {
+       const dist = join(root, 'dist'); let target = resolve(dist, `.${path}`);
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/timeline-player.d.mts b/packages/core/timeline-player.d.mts
+--- a/packages/core/timeline-player.d.mts	2026-12-29 09:05:06.546464949 +0000
++++ b/packages/core/timeline-player.d.mts	2026-12-29 09:40:18.736440691 +0000
+@@ -17,8 +17,10 @@
+   watch(callback: ((frame: number) => void) | null): void;
+ }
+ export interface Amplifier { prepare(elements: HTMLMediaElement[]): void; set(element: HTMLMediaElement, gain: number): void }
++/** The scenes' own sound from decoded samples. While it runs it is the clock. */
++export interface TimelineSound { readonly running: boolean; volume: number; muted: boolean; ready(seconds: number): boolean; start(seconds: number): void; sync(): void; position(): number; stop(): void; destroy(): void }
+ export interface PlayerEnvironment {
+   requestFrame(callback: () => void): number; cancelFrame(id: number): void;
+   setTimer(callback: () => void, milliseconds: number): unknown; clearTimer(id: unknown): void; now(): number;
+ }
+-export function createTimelinePlayer(options?: Partial<PlayerEnvironment> & { amplify?: Amplifier | null }): TimelinePlayer;
++export function createTimelinePlayer(options?: Partial<PlayerEnvironment> & { amplify?: Amplifier | null; sound?: TimelineSound | null }): TimelinePlayer;
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/timeline-player.mjs b/packages/core/timeline-player.mjs
+--- a/packages/core/timeline-player.mjs	2026-12-29 09:05:06.546793268 +0000
++++ b/packages/core/timeline-player.mjs	2026-12-29 09:40:18.736034674 +0000
+@@ -40,9 +40,12 @@
+  * "next" for the one behind during playback. That one has to be drawn, however faintly: for a hidden video browsers
+  * keep an old picture and would flash it at the cut.
+  *
++ * With `sound` the scenes of a draft are heard from decoded samples instead. That sound is then the clock: it is cut on
++ * the sample, and the silent elements are steered after it.
++ *
+  * `amplify` raises sound above the element's own maximum; without it such scenes play at full level.
+  */
+-export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
++export function createTimelinePlayer({ amplify = null, sound = null, ...environment } = {}) {
+   const { requestFrame, cancelFrame, setTimer, clearTimer, now } = { ...browser(), ...environment };
+   const events = new EventTarget(), detach = [null, null], blessed = new WeakSet();
+   let elements = [null, null], front = 0;
+@@ -61,6 +64,10 @@
+   let standing = { element: null, time: 0 };
+   let startSeconds = TYPICAL_START, seekSeconds = TYPICAL_SEEK;
+   let handle = null, timer = null, moving = null, watcher = null, shownFrame = -1;
++  /** This playback is heard from the mixer, which begins once the picture moves away from `origin`. */
++  let led = false, origin = 0;
++  const leads = () => led && sound.running;
++  const canLead = () => Boolean(sound) && rate === 1 && runs.length > 1 && timeline.every(segment => segment.speed === 1);
+ 
+   const screen = () => elements[front], behind = () => elements[1 - front];
+   const dispatch = type => events.dispatchEvent(new Event(type));
+@@ -78,13 +85,15 @@
+     const source = screen().currentTime * FPS, { segments } = runs[run];
+     return segments.findLast(segment => source >= segment.sourceIn - 0.02) ?? segments[0];
+   };
+-  const position = () => outputPosition(segmentHere(), screen().currentTime * FPS) / FPS;
+-  const current = () => !playing || seeking || waiting || !screen() ? held : position();
++  const pictured = () => outputPosition(segmentHere(), screen().currentTime * FPS) / FPS;
++  const position = () => leads() ? clamp(sound.position(), 0, durationFrames / FPS) : pictured();
++  const current = () => leads() && playing && !seeking ? position() : !playing || seeking || waiting || !screen() ? held : position();
+   /** A scene that runs to the end of the file ends by itself, with its last picture on screen. */
+   const reachesFileEnd = () => Math.abs((screen().duration || 0) * FPS - runs[run].sourceOut) < 1;
+   const frameAt = seconds => clamp(Math.floor(seconds * FPS + 0.001), 0, durationFrames - 1);
+   /** Seconds of watching left until the scene on screen ends. */
+   function left() {
++    if (leads()) return runs[run].outputOut / FPS - sound.position();
+     const source = screen().currentTime * FPS;
+     return runs[run].segments.reduce((sum, segment) => segment.sourceOut <= source ? sum : sum + (segment.sourceOut - Math.max(source, segment.sourceIn)) / segment.speed, 0) / FPS / rate;
+   }
+@@ -97,11 +106,17 @@
+     const frame = frameAt(current());
+     if (frame !== shownFrame) { shownFrame = frame; watcher(frame); }
+   }
++  /** How much faster or slower the silent picture runs to be where its sound is. Steps of 2 % keep the element calm. */
++  function pull() {
++    if (!leads() || waiting) return 1;
++    const ahead = pictured() - sound.position();
++    return Math.abs(ahead) < 0.008 ? 1 : 1 - Math.round(clamp(ahead * 2.5, -0.3, 0.3) * 50) / 50;
++  }
+   function applySettings() {
+     const element = screen();
+     if (!element || !runs.length) return;
+     const segment = segmentHere();
+-    setRate(element, segment.speed * rate); setLevel(element, segment.volume); setMuted(element, muted);
++    setRate(element, segment.speed * rate * pull()); setLevel(element, segment.volume); setMuted(element, muted || led);
+   }
+ 
+   function dismiss() { if (moving !== null) clearTimer(moving); moving = null; }
+@@ -146,7 +161,7 @@
+     const old = screen(), fresh = behind(), pace = runs[run + 1].segments[0];
+     front = 1 - front; run++;
+     fresh.dataset.front = 'true'; old.dataset.front = 'false';
+-    setRate(fresh, pace.speed * rate); setLevel(fresh, pace.volume); setMuted(fresh, muted);
++    setRate(fresh, pace.speed * rate); setLevel(fresh, pace.volume); setMuted(fresh, muted || led);
+     setMuted(old, true); if (!old.paused) old.pause();
+     if (fresh.paused) void Promise.resolve(fresh.play()).catch(() => {});
+     if (waiting) { waiting = false; emit('playing'); }
+@@ -161,7 +176,7 @@
+     const ahead = fresh.currentTime - start;
+     if (inPlace(fresh) && ahead >= 0 && ahead <= MAX_AHEAD) { swap(); return; }
+     if (remaining > 0.003 && !old.ended && ready.rolling && ahead < 0 && ahead > -NEARLY_THERE) return;
+-    if (!waiting) { held = position(); waiting = true; if (!old.paused) old.pause(); emit('waiting'); }
++    if (!waiting) { held = position(); waiting = true; if (!old.paused) old.pause(); if (!leads()) emit('waiting'); }
+     // It never got going, for example in a hidden tab: bring it to the first picture instead of playing up to it.
+     const stuck = ready.run !== run + 1 || !ready.rolling || ahead > MAX_AHEAD;
+     if (stuck && !fresh.seeking && fresh.readyState >= HAVE_METADATA) {
+@@ -170,7 +185,7 @@
+     } else if (ready.rolling && fresh.paused && !fresh.seeking) void Promise.resolve(fresh.play()).catch(() => {});
+   }
+   function finish() {
+-    playing = false; ended = true; waiting = false; held = durationFrames / FPS;
++    playing = false; ended = true; waiting = false; held = durationFrames / FPS; sound?.stop();
+     stop(); for (const element of elements) if (element && !element.paused) element.pause();
+     if (behind()) behind().dataset.front = 'false';
+     const element = screen(), last = shownSourceFrame(timeline, durationFrames - 1);
+@@ -188,6 +203,8 @@
+   function step() {
+     if (handle !== null) { cancelFrame(handle); handle = null; }
+     if (!playing || seeking || !screen()) return;
++    if (led && !sound.running && !waiting && screen().currentTime > origin + 0.002) sound.start(pictured());
++    if (leads()) sound.sync();
+     const remaining = waiting ? 0 : left();
+     if (!waiting) applySettings();
+     if (runs[run + 1]) { approach(remaining); if (remaining <= early() || screen().ended) leave(remaining); }
+@@ -203,6 +220,7 @@
+   }
+ 
+   function go(seconds) {
++    sound?.stop();
+     held = clamp(seconds, 0, durationFrames / FPS); ended = false; waiting = false; settling = false; peeking = false;
+     const element = screen(), frame = frameAt(held);
+     run = Math.max(0, runs.findIndex(item => frame >= item.outputIn && frame < item.outputOut));
+@@ -217,7 +235,7 @@
+       // There: a new edit around the same picture shows it at once.
+       if (element.readyState >= HAVE_CURRENT_DATA) { seeking = false; applySettings(); prepare(); report(); emit('seeking', 'seeked'); return; }
+     }
+-    seeking = true; emit('seeking');
++    seeking = true; emit('seeking'); origin = target; if (canLead()) sound.ready(held);
+     send(element, target);
+   }
+   function send(element, time) { standing = { element, time }; element.currentTime = time; }
+@@ -236,7 +254,7 @@
+     timeupdate() { if (seeking || settling || peeking) return; dispatch('timeupdate'); if (playing) step(); },
+     ended() { if (!playing) return; if (runs[run + 1]) step(); else finish(); },
+     // Media keys and the system can stop or start the element behind the page's back.
+-    pause() { if (!playing || waiting || seeking || !screen().paused || screen().ended) return; held = position(); playing = false; stop(); dispatch('pause'); },
++    pause() { if (!playing || waiting || seeking || !screen().paused || screen().ended) return; held = position(); playing = false; stop(); sound?.stop(); dispatch('pause'); },
+     play() { if (!playing) screen().pause(); },
+   };
+   function listen(index, element) {
+@@ -269,7 +287,7 @@
+     /** Another edit of the same file, or a new file the elements were just given. Playback stops at `frame`, or where it was. */
+     load({ timelineMap, durationFrames: frames, frame }) {
+       timeline = timelineMap; runs = playbackRuns(timelineMap); durationFrames = Math.max(1, frames);
+-      playing = false; ended = false; seeking = false; waiting = false; settling = false; peeking = false; shownFrame = -1; stop();
++      playing = false; ended = false; seeking = false; waiting = false; settling = false; peeking = false; shownFrame = -1; stop(); sound?.stop(); led = false;
+       ready = { ...ready, run: -1, rolling: false };
+       for (const element of elements) if (element && !element.paused) element.pause();
+       held = Math.min(frame === undefined ? held : frame / FPS + INSIDE_FRAME, (durationFrames - 1) / FPS + INSIDE_FRAME); run = 0;
+@@ -285,7 +303,7 @@
+       const time = sourceFrame / FPS + INSIDE_FRAME;
+       peeking = true; if (Math.abs(element.currentTime - time) > 0.0005) send(element, time);
+     },
+-    destroy() { stop(); dismiss(); playing = false; watcher = null; listen(0, null); listen(1, null); },
++    destroy() { sound?.destroy(); stop(); dismiss(); playing = false; watcher = null; listen(0, null); listen(1, null); },
+     /** Called with the version frame on screen whenever it changes. */
+     watch(callback) { watcher = callback; shownFrame = -1; if (callback) { report(); if (playing) step(); } },
+     addEventListener: (...input) => events.addEventListener(...input),
+@@ -294,7 +312,7 @@
+       const element = screen(), other = behind();
+       if (!element) return Promise.reject(new DOMException('재생할 영상이 없습니다.', 'InvalidStateError'));
+       if (ended) go(0); else if (peeking) go(held);
+-      if (!playing) { playing = true; emit('play'); }
++      if (!playing) { playing = true; emit('play'); origin = element.currentTime; led = canLead() && sound.ready(held); }
+       standing = { element: null, time: 0 };
+       if (other && runs[run + 1]) other.dataset.front = 'next';
+       if (runs.length > 1 && other && !blessed.has(other)) {
+@@ -302,7 +320,7 @@
+         blessed.add(other); setMuted(other, true);
+         void Promise.resolve(other.play()).catch(() => {}); other.pause();
+       }
+-      if (timeline.some(segment => segment.volume > 1)) amplify?.prepare(elements.filter(Boolean));
++      if (!led && timeline.some(segment => segment.volume > 1)) amplify?.prepare(elements.filter(Boolean));
+       if (!seeking) applySettings();
+       const started = Promise.resolve(element.play());
+       if (attended()) schedule();
+@@ -315,7 +333,7 @@
+     },
+     pause() {
+       if (playing) {
+-        held = current(); playing = false; waiting = false; stop(); report(); emit('timeupdate', 'pause');
++        held = current(); playing = false; waiting = false; stop(); sound?.stop(); report(); emit('timeupdate', 'pause');
+         if (behind()) behind().dataset.front = 'false';
+         if (ready.rolling) { for (const element of elements) if (element && !element.paused) element.pause(); prepare(); return; }
+       }
+@@ -329,18 +347,18 @@
+     get seeking() { return seeking; },
+     get error() { return screen()?.error ?? null; },
+     /** While the next scene is not there yet, everything that follows this clock waits too. */
+-    get readyState() { const state = screen()?.readyState ?? 0; return waiting ? Math.min(state, HAVE_CURRENT_DATA) : state; },
++    get readyState() { const state = screen()?.readyState ?? 0; return waiting && !leads() ? Math.min(state, HAVE_CURRENT_DATA) : state; },
+     get videoWidth() { return screen()?.videoWidth ?? 0; },
+     get videoHeight() { return screen()?.videoHeight ?? 0; },
+     get playbackRate() { return rate; },
+     set playbackRate(value) {
+       if (value === rate) return;
+-      rate = value; applySettings(); if (!ready.rolling) prepare();
++      rate = value; if (led && !canLead()) { const at = current(); sound.stop(); led = false; if (playing) held = at; } applySettings(); if (!ready.rolling) prepare();
+       emit('ratechange');
+     },
+     get volume() { return volume; },
+-    set volume(value) { volume = clamp(value, 0, 1); applySettings(); },
++    set volume(value) { volume = clamp(value, 0, 1); if (sound) sound.volume = volume; applySettings(); },
+     get muted() { return muted; },
+-    set muted(value) { muted = Boolean(value); if (screen()) setMuted(screen(), muted); },
++    set muted(value) { muted = Boolean(value); if (sound) sound.muted = muted; if (screen()) setMuted(screen(), muted || led); },
+   };
+ }

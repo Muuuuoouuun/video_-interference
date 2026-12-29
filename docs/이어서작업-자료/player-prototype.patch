@@ -1,0 +1,1185 @@
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/ClipBar.tsx b/apps/web/src/components/ClipBar.tsx
+--- a/apps/web/src/components/ClipBar.tsx	2026-12-29 04:31:46.605839328 +0000
++++ b/apps/web/src/components/ClipBar.tsx	2026-12-29 09:05:06.553901806 +0000
+@@ -60,13 +60,13 @@
+         <button type="button" disabled={disabled} onClick={() => clips.onDuplicate(selected.id, position)} aria-label={inserted ? '바로 뒤에 클립 복제' : '재생 위치에 클립 복제'} title={inserted ? '바로 뒤에 복제' : '재생 위치에 복제'}><Copy size={14}/></button>
+         <button type="button" disabled={disabled} onClick={() => clips.onRemove(selected.id)} aria-label="클립 지우기" title={`지우기 (Delete) · ${MOD} + Z로 되돌리기`}><Trash2 size={14}/></button>
+       </span>
+-      {selected.kind === 'video' ? <span className="vi-clip-mode" role="group" aria-label="영상을 놓는 방식">
++      {selected.kind !== 'audio' ? <span className="vi-clip-mode" role="group" aria-label="영상을 놓는 방식">
+         <button type="button" disabled={disabled} aria-pressed={!inserted} onClick={() => { if (inserted) clips.onToggleInsert(selected.id); }} title="원래 장면 위에 덮습니다. 영상 길이는 그대로입니다.">덮기</button>
+         <button type="button" disabled={disabled} aria-pressed={inserted} onClick={() => { if (!inserted) clips.onToggleInsert(selected.id); }} title="장면 사이에 넣고 뒤 장면을 그만큼 밀어냅니다.">끼워 넣기</button>
+       </span> : null}
+-      {selected.hasAudio ? <Slider label="음량" value={selected.volume} disabled={disabled} onInput={volume => preview({ volume })} onCommit={onCommitDraft}/> : <span className="vi-clip-silent">소리 없는 영상</span>}
+-      {inserted ? null : <Slider label="원본 소리" value={selected.originalVolume} disabled={disabled} onInput={originalVolume => preview({ originalVolume })} onCommit={onCommitDraft}/>}
+-      {selected.hasAudio ? <><Fade label="서서히 켜기" value={selected.fadeIn} disabled={disabled} onChange={fadeIn => change({ fadeIn })}/><Fade label="서서히 끄기" value={selected.fadeOut} disabled={disabled} onChange={fadeOut => change({ fadeOut })}/></> : null}
++      {selected.hasAudio ? <Slider label="음량" value={selected.volume} disabled={disabled} onInput={volume => preview({ volume })} onCommit={onCommitDraft}/> : selected.kind === 'image' ? null : <span className="vi-clip-silent">소리 없는 영상</span>}
++      {inserted || selected.kind === 'image' ? null : <Slider label="원본 소리" value={selected.originalVolume} disabled={disabled} onInput={originalVolume => preview({ originalVolume })} onCommit={onCommitDraft}/>}
++      {selected.hasAudio || selected.kind === 'image' ? <><Fade label="서서히 켜기" value={selected.fadeIn} disabled={disabled} onChange={fadeIn => change({ fadeIn })}/><Fade label="서서히 끄기" value={selected.fadeOut} disabled={disabled} onChange={fadeOut => change({ fadeOut })}/></> : null}
+       {region ? <label className="vi-clip-field"><span>화면</span><select value={region.position} disabled={disabled} onChange={event => { change({ region: placeRegion(event.target.value as ClipPosition, region.position === 'full' ? DEFAULT_SIZE : region.size, aspect) }); event.currentTarget.blur(); }}>{CLIP_POSITIONS.map(name => <option key={name} value={name}>{POSITIONS[name]}</option>)}</select></label> : null}
+       {region && region.position !== 'full' ? <Slider label="크기" min={10} max={94} value={region.size} disabled={disabled} onInput={size => preview({ region: placeRegion(region.position, size, aspect) })} onCommit={onCommitDraft}/> : null}
+     </div>
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/ClipLanes.tsx b/apps/web/src/components/ClipLanes.tsx
+--- a/apps/web/src/components/ClipLanes.tsx	2026-12-29 00:11:12.496150084 +0000
++++ b/apps/web/src/components/ClipLanes.tsx	2026-12-29 09:05:06.553791284 +0000
+@@ -1,5 +1,5 @@
+ import { useRef } from 'react';
+-import { Clapperboard, Film, Music } from 'lucide-react';
++import { Clapperboard, Film, Image, Music } from 'lucide-react';
+ import { isInsert, layoutClipLanes, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
+ import { added, time } from '../format';
+ import { ALT } from '../platform';
+@@ -23,13 +23,13 @@
+         const clip = byId.get(id);
+         if (!clip) return null;
+         const range = `${label(clip.frameIn)}–${label(clip.frameOut)}`, dragging = draggingId === id;
+-        return <div key={id} className="vi-clip" role="button" tabIndex={disabled ? -1 : 0} data-kind={clip.kind} data-selected={selectedId === id} data-dragging={dragging}
+-          aria-pressed={selectedId === id} aria-label={`${clip.kind === 'video' ? '영상' : '음악'} 클립 ${clip.name}, ${range}`}
++        return <div key={id} className="vi-clip" role="button" tabIndex={disabled ? -1 : 0} data-kind={clip.kind === 'image' ? 'video' : clip.kind} data-selected={selectedId === id} data-dragging={dragging}
++          aria-pressed={selectedId === id} aria-label={`${clip.kind === 'video' ? '영상' : clip.kind === 'image' ? '이미지' : '음악'} 클립 ${clip.name}, ${range}`}
+           title={`${clip.name} · ${range}\n드래그해 옮기기 · ${HINT}`}
+           style={{ left: axisPercent(axis, clip.frameIn), width: axisPercent(axis, clip.frameOut - clip.frameIn) }}
+           {...dragEvents(clip)}
+           onKeyDown={event => { if (event.key !== 'Enter' || event.nativeEvent.isComposing) return; event.preventDefault(); event.stopPropagation(); onSelect(id); }}>
+-          {clip.kind === 'video' ? <Clapperboard size={12} aria-hidden="true"/> : <Music size={12} aria-hidden="true"/>}
++          {clip.kind === 'image' ? <Image size={12} aria-hidden="true"/> : clip.kind === 'video' ? <Clapperboard size={12} aria-hidden="true"/> : <Music size={12} aria-hidden="true"/>}
+           <span className="vi-clip-name">{dragging ? range : clip.name}</span>
+           <i data-edge="start" aria-hidden="true"/><i data-edge="end" aria-hidden="true"/>
+         </div>;
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/ClipPlayer.tsx b/apps/web/src/components/ClipPlayer.tsx
+--- a/apps/web/src/components/ClipPlayer.tsx	2026-12-29 04:03:05.590800531 +0000
++++ b/apps/web/src/components/ClipPlayer.tsx	2026-12-29 09:05:06.553378395 +0000
+@@ -1,8 +1,10 @@
+-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
++import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+ import type { CSSProperties, Ref, RefObject } from 'react';
+ import type { InsertState, SequenceClock } from '../../../../packages/core/sequence-clock.mjs';
+ import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
+-import { CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
++import { CLIP_FULL_REGION, clipOpacity, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
++import { playsDecoded } from '../../../../packages/core/sound-schedule.mjs';
++import { createSoundBoard, type SoundBoard } from '../soundBoard';
+ import './TimelineClips.css';
+ 
+ /** What the workspace asks of the player while an inserted video is the clock. */
+@@ -10,6 +12,8 @@
+   /** Tells every clip where it should be now, and keeps doing so while something plays. */
+   update: () => void;
+   insert: (id: string) => InsertState;
++  /** Shows a clip in another place right away, while it is moved by hand. */
++  place: (id: string, region: { x: number; y: number; w: number; h: number }) => void;
+ }
+ interface Props {
+   videoRef: RefObject<TimelineMedia | null>;
+@@ -17,6 +21,8 @@
+   clock: SequenceClock;
+   /** Whether the user has asked for playback; inside an insert the version's own video is paused either way. */
+   isRunning: () => boolean;
++  /** Joined second playback turns back at, so nothing behind it is handed to the mixer. */
++  stopAt: () => number;
+   /** An inserted video moved on. Works in a hidden tab, where frame callbacks stop. */
+   onInsertTime: () => void;
+   /** Every clip of the version on screen, back to front, on the joined timeline. */
+@@ -26,6 +32,7 @@
+   /** Box of the version's picture inside the viewer. */
+   style: CSSProperties;
+ }
++const layered = (clips: ResolvedClip[], ...groups: ResolvedClip[][]) => { const kept = new Set(groups.flat()); return clips.filter(clip => kept.has(clip)); };
+ interface Playback { correcting: boolean; seekStarted: number; seekSeconds: number; failed: boolean; starting: { at: number; from: number } | null }
+ 
+ const HAVE_FUTURE_DATA = 3;
+@@ -40,6 +47,7 @@
+ const FOLLOW_SECONDS = 0.25;
+ const FOLLOWED_EVENTS = ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'ratechange', 'timeupdate', 'ended', 'loadedmetadata', 'canplay'] as const;
+ 
++const box = ({ x, y, w, h }: { x: number; y: number; w: number; h: number }): CSSProperties => ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
+ interface ElementProps {
+   clip: ResolvedClip; muted: boolean;
+   register: (id: string, element: HTMLMediaElement) => () => void;
+@@ -50,9 +58,7 @@
+   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
+   const shared = { src: clip.mediaUrl, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: () => onFailed(clip.id), onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
+   if (clip.kind === 'audio') return <audio ref={ref as RefObject<HTMLAudioElement>} {...shared}/>;
+-  const { x, y, w, h } = clip.region ?? CLIP_FULL_REGION;
+-  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture
+-    style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }}/>;
++  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} data-clip={clip.id} playsInline disablePictureInPicture style={box(clip.region ?? CLIP_FULL_REGION)}/>;
+ }
+ 
+ /**
+@@ -60,17 +66,18 @@
+  * timeline: after every event and on every frame each clip is told where it should be, so play, seek, loop and speed
+  * need no extra wiring. Nothing is encoded; the browser mixes the sound and stacks the picture.
+  */
+-export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime, clips, position, muted, style }: Props) {
++export function ClipPlayer({ videoRef, stageRef, clock, isRunning, stopAt, onInsertTime, clips, position, muted, style }: Props) {
+   const stage = useRef<HTMLDivElement>(null);
+   const elements = useRef(new Map<string, HTMLMediaElement>());
+   const playback = useRef(new Map<string, Playback>());
+   const startSeconds = useRef(TYPICAL_START_SECONDS);
+   const animation = useRef<number | null>(null);
+-  const latest = useRef(clips);
+-  latest.current = clips;
++  const { sounds, layers, stills } = useMemo(() => ({ sounds: clips.filter(playsDecoded), stills: clips.filter(clip => clip.kind === 'image'), layers: clips.filter(clip => clip.kind !== 'image' && !playsDecoded(clip)) }), [clips]);
++  const board = useRef<SoundBoard | null>(null), latest = useRef(clips), short = useRef(sounds), long = useRef(layers), pictures = useRef(stills);
++  latest.current = clips; short.current = sounds; long.current = layers; pictures.current = stills;
+   const [blocked, setBlocked] = useState(false);
+   const [failedId, setFailedId] = useState<string | null>(null);
+-  const near = clipsNear(clips, position);
++  const near = clipsNear(layers, position), shown = clipsNear(stills, position, { limit: Infinity });
+ 
+   const memory = useCallback((id: string) => {
+     let entry = playback.current.get(id);
+@@ -87,7 +94,8 @@
+ 
+   const insertState = useCallback((id: string): InsertState => {
+     const element = elements.current.get(id), clip = latest.current.find(item => item.id === id);
+-    if (playback.current.get(id)?.failed || element?.ended) return { seconds: 0, moving: false, broken: true };
++    // A still has no time of its own; the clock then counts by itself, as for a file that cannot play.
++    if (playback.current.get(id)?.failed || element?.ended || clip?.kind === 'image') return { seconds: 0, moving: false, broken: true };
+     if (!element || !clip) return { seconds: 0, moving: false, broken: false };
+     return { seconds: element.currentTime - clip.trimIn / 30, moving: !element.paused && !element.seeking && element.readyState >= HAVE_FUTURE_DATA, broken: false };
+   }, []);
+@@ -102,7 +110,18 @@
+     if (stage.current) stage.current.dataset.covering = String(Boolean(gap));
+     const level = gap ? 0 : originalGain(latest.current, seconds);
+     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
+-    for (const clip of latest.current) {
++    if (short.current.length) {
++      const player = board.current ??= createSoundBoard(), at = following ? gap!.start / 30 + insert!.seconds : seconds;
++      player.sync(short.current, { seconds: at, rate: video.playbackRate, playing, asked: running, until: stopAt() });
++    }
++    for (const clip of pictures.current) {
++      const element = stage.current?.querySelector<HTMLElement>(`[data-clip="${clip.id}"]`), opacity = clipOpacity(clip, seconds);
++      if (!element) continue;
++      const visibility = opacity > 0 ? 'visible' : 'hidden';
++      if (element.style.visibility !== visibility) element.style.visibility = visibility;
++      if (element.style.opacity !== String(opacity)) element.style.opacity = String(opacity);
++    }
++    for (const clip of long.current) {
+       const element = elements.current.get(clip.id), entry = memory(clip.id);
+       if (!element || entry.failed) continue;
+       if (entry.starting && !element.paused && element.currentTime > entry.starting.from) {
+@@ -132,7 +151,10 @@
+       }
+       else if (!plan.play && !element.paused) { entry.starting = null; element.pause(); }
+     }
+-  }, [clock, insertState, isRunning, memory, start, videoRef]);
++  }, [clock, insertState, isRunning, memory, start, stopAt, videoRef]);
++  useEffect(() => { if (!sounds.length) return; board.current ??= createSoundBoard(); board.current.prepare(sounds); (window as { __board?: SoundBoard }).__board = board.current; }, [sounds]);
++  useEffect(() => { if (board.current) board.current.muted = muted; }, [muted, sounds.length]);
++  useEffect(() => () => { board.current?.destroy(); board.current = null; }, []);
+ 
+   const follow = useCallback(() => {
+     if (animation.current !== null) return;
+@@ -144,7 +166,8 @@
+     animation.current = requestAnimationFrame(tick);
+   }, [clock, isRunning, sync, videoRef]);
+   const update = useCallback(() => { sync(); if (videoRef.current && !videoRef.current.paused || clock.gap && isRunning()) follow(); }, [clock, follow, isRunning, sync, videoRef]);
+-  useImperativeHandle(stageRef, () => ({ update, insert: insertState }), [update, insertState]);
++  const place = useCallback<ClipStage['place']>((id, region) => { const element = stage.current?.querySelector<HTMLElement>(`[data-clip="${id}"]`); if (element) Object.assign(element.style, box(region)); }, []);
++  useImperativeHandle(stageRef, () => ({ update, insert: insertState, place }), [update, insertState, place]);
+ 
+   useEffect(() => {
+     const video = videoRef.current;
+@@ -159,7 +182,7 @@
+       video.volume = 1;
+     };
+   }, [update, videoRef]);
+-  const loaded = near.map(clip => clip.id).join();
++  const loaded = [...near, ...shown].map(clip => clip.id).join();
+   useLayoutEffect(() => { sync(); }, [sync, clips, loaded]);
+ 
+   const register = useCallback((id: string, element: HTMLMediaElement) => {
+@@ -184,7 +207,8 @@
+   const failedClip = clips.find(clip => clip.id === failedId);
+   return <>
+     <div className="vi-clip-stage" ref={stage} style={style} aria-hidden="true">
+-      {near.map(clip => <ClipElement key={clip.id} clip={clip} muted={muted} register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
++      {/* One list in stacking order, so a picture can lie under a video. */}
++      {layered(clips, near, shown).map(clip => clip.kind === 'image' ? <img key={clip.id} data-clip={clip.id} src={clip.mediaUrl} alt="" draggable={false} onLoad={sync} style={box(clip.region ?? CLIP_FULL_REGION)}/> : <ClipElement key={clip.id} clip={clip} muted={muted} register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
+     </div>
+     {blocked ? <button type="button" className="vi-clip-unblock" onClick={allowSound}>브라우저가 얹은 소리를 막았습니다 · 눌러서 켜기</button>
+       : failedClip ? <p className="vi-clip-unblock" role="alert">‘{failedClip.name}’을 재생하지 못했습니다. 클립을 지우고 다시 얹어 주세요.</p> : null}
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/ClipTransform.tsx b/apps/web/src/components/ClipTransform.tsx
+--- a/apps/web/src/components/ClipTransform.tsx	1970-01-01 00:00:00.000000000 +0000
++++ b/apps/web/src/components/ClipTransform.tsx	2026-12-29 09:05:06.553394759 +0000
+@@ -0,0 +1,71 @@
++import { useEffect, useRef } from 'react';
++import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react';
++import type { Region } from '../../../../packages/core/types';
++import { moveRegion, resizeRegion, type Corner } from '../../../../packages/core/clip-region.mjs';
++import type { ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
++
++interface Props {
++  /** The laid pictures on screen right now, back to front. */
++  clips: (ResolvedClip & { region: Region })[];
++  selectedId: string | null;
++  style: CSSProperties;
++  disabled: boolean;
++  onSelect: (id: string) => void;
++  /** Shows the picture somewhere else at once, without a render of the workspace. */
++  onPlace: (id: string, region: Region) => void;
++  onChange: (id: string, region: Region) => void;
++}
++interface Drag { id: string; pointerId: number; corner: Corner | null; x: number; y: number; width: number; height: number; start: Region; next: Region; box: HTMLElement; moved: boolean }
++const CORNERS: Corner[] = ['nw', 'ne', 'sw', 'se'];
++/** A picture this close to a line, in pixels, sticks to it. */
++const REACH = 7, STEP = 0.005;
++const place = (element: HTMLElement, { x, y, w, h }: Region) => { element.style.left = `${x * 100}%`; element.style.top = `${y * 100}%`; element.style.width = `${w * 100}%`; element.style.height = `${h * 100}%`; };
++const boxStyle = ({ x, y, w, h }: Region): CSSProperties => ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
++
++/** Laid pictures are taken hold of on the video itself. While one is dragged only styles change; it is saved once, when let go. */
++export function ClipTransform({ clips, selectedId, style, disabled, onSelect, onPlace, onChange }: Props) {
++  const root = useRef<HTMLDivElement>(null), drag = useRef<Drag | null>(null);
++  useEffect(() => () => { drag.current = null; }, []);
++  const guides = (lines: { x: number | null; y: number | null } | null) => {
++    for (const [axis, line] of [['x', lines?.x ?? null], ['y', lines?.y ?? null]] as const) { const guide = root.current?.querySelector<HTMLElement>(`[data-guide="${axis}"]`); if (guide) { guide.hidden = line === null; if (line !== null) guide.style[axis === 'x' ? 'left' : 'top'] = `${line * 100}%`; } }
++  };
++  function begin(event: PointerEvent<HTMLElement>, clip: ResolvedClip & { region: Region }, corner: Corner | null) {
++    const bounds = root.current?.getBoundingClientRect();
++    if (disabled || event.button !== 0 || !bounds?.width) return;
++    event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId);
++    if (clip.id !== selectedId) onSelect(clip.id);
++    drag.current = { id: clip.id, pointerId: event.pointerId, corner, x: event.clientX, y: event.clientY, width: bounds.width, height: bounds.height, start: clip.region, next: clip.region, box: event.currentTarget.closest<HTMLElement>('[data-box]')!, moved: false };
++  }
++  function move(event: PointerEvent<HTMLElement>) {
++    const active = drag.current;
++    if (!active || active.pointerId !== event.pointerId) return;
++    const dx = (event.clientX - active.x) / active.width, dy = (event.clientY - active.y) / active.height;
++    if (!active.moved && Math.hypot(event.clientX - active.x, event.clientY - active.y) < 3) return;
++    active.moved = true;
++    const free = event.altKey ? {} : { reachX: REACH / active.width, reachY: REACH / active.height };
++    if (active.corner) active.next = resizeRegion(active.start, active.corner, dx, dy);
++    else { const moved = moveRegion(active.start, dx, dy, free); active.next = moved.region; guides(moved.lines); }
++    place(active.box, active.next); onPlace(active.id, active.next);
++  }
++  function end(event: PointerEvent<HTMLElement>, keep: boolean) {
++    const active = drag.current;
++    if (!active || active.pointerId !== event.pointerId) return;
++    drag.current = null; guides(null);
++    if (keep && active.moved) onChange(active.id, active.next);
++    else { place(active.box, active.start); onPlace(active.id, active.start); }
++  }
++  function nudge(event: KeyboardEvent<HTMLElement>, clip: ResolvedClip & { region: Region }) {
++    const by = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
++    if (!by || disabled || event.altKey) return;
++    event.preventDefault(); event.stopPropagation();
++    const step = STEP * (event.shiftKey ? 10 : 1); onChange(clip.id, moveRegion(clip.region, by[0] * step, by[1] * step).region);
++  }
++  const events = { onPointerMove: move, onPointerUp: (event: PointerEvent<HTMLElement>) => end(event, true), onPointerCancel: (event: PointerEvent<HTMLElement>) => end(event, false) };
++  return <div className="vi-clip-transform" ref={root} style={style}>
++    <i data-guide="x" hidden/><i data-guide="y" hidden/>
++    {clips.map(clip => <div key={clip.id} data-box className="vi-clip-box" data-selected={clip.id === selectedId} role="button" tabIndex={disabled ? -1 : 0} style={boxStyle(clip.region)}
++      aria-label={`${clip.name} 옮기기, 모서리를 끌면 크기 조절`} title="드래그해 옮기기 · 모서리로 크기 조절 · Alt를 누르면 자유롭게" onPointerDown={event => begin(event, clip, null)} onKeyDown={event => nudge(event, clip)} {...events}>
++      {clip.id === selectedId ? CORNERS.map(corner => <b key={corner} data-corner={corner} onPointerDown={event => begin(event, clip, corner)}/>) : null}
++    </div>)}
++  </div>;
++}
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/TimelineClips.css b/apps/web/src/components/TimelineClips.css
+--- a/apps/web/src/components/TimelineClips.css	2026-12-29 05:16:33.425683367 +0000
++++ b/apps/web/src/components/TimelineClips.css	2026-12-29 09:05:06.554023863 +0000
+@@ -1,7 +1,7 @@
+ /* Laid music and video: the picture over the version's video, bars under the filmstrip, one settings row. */
+ .vi-clip-stage { position: absolute; overflow: hidden; pointer-events: none; }
+ .vi-clip-stage[data-covering="true"] { background: #000; }
+-.vi-clip-stage > video { position: absolute; display: block; object-fit: contain; visibility: hidden; }
++.vi-clip-stage > video, .vi-clip-stage > img { position: absolute; display: block; object-fit: contain; visibility: hidden; }
+ .vi-clip-unblock { position: absolute; left: 50%; bottom: 14px; z-index: 9; transform: translateX(-50%); max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border: 1px solid #414950; border-radius: 6px; background: rgb(20 24 28 / 94%); color: #eef1f3; font-size: 12px; }
+ button.vi-clip-unblock { cursor: pointer; }
+ .vi-clip-drop { position: absolute; inset: 0; z-index: 9; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--accent); border-radius: 6px; background: rgb(20 24 28 / 72%); color: #fff; font-size: 12px; pointer-events: none; }
+@@ -64,3 +64,16 @@
+ .vi-clip-export > span { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+ .vi-clip-export > button { border-color: var(--border-strong); background: var(--surface); }
+ .vi-clip-export > a { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
++
++.vi-clip-transform { position: absolute; z-index: 6; pointer-events: none; }
++.vi-clip-transform > i { position: absolute; background: var(--accent); }
++.vi-clip-transform > i[data-guide="x"] { top: 0; bottom: 0; width: 1px; }
++.vi-clip-transform > i[data-guide="y"] { left: 0; right: 0; height: 1px; }
++.vi-clip-box { position: absolute; pointer-events: auto; cursor: move; touch-action: none; }
++.vi-clip-box:hover { outline: 1px solid rgb(255 255 255 / 70%); }
++.vi-clip-box[data-selected="true"] { outline: 2px solid var(--accent); }
++.vi-clip-box > b { position: absolute; width: 12px; height: 12px; margin: -6px; border: 2px solid var(--accent); border-radius: 3px; background: #fff; }
++.vi-clip-box > b[data-corner="nw"] { left: 0; top: 0; cursor: nwse-resize; }
++.vi-clip-box > b[data-corner="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
++.vi-clip-box > b[data-corner="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
++.vi-clip-box > b[data-corner="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/components/VideoWorkspace.tsx b/apps/web/src/components/VideoWorkspace.tsx
+--- a/apps/web/src/components/VideoWorkspace.tsx	2026-12-29 05:15:12.080853842 +0000
++++ b/apps/web/src/components/VideoWorkspace.tsx	2026-12-29 09:05:06.553671497 +0000
+@@ -1,7 +1,7 @@
+ import { useCallback, useEffect, useImperativeHandle, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+ import type { CSSProperties, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, Ref } from 'react';
+ import { Bookmark, ChevronDown, ChevronUp, Columns2, Hand, Maximize, Minimize, Minus, MessageSquarePlus, Music, Pause, Pencil, Play, Plus, Repeat2, SkipBack, SkipForward, Volume2, VolumeX, X, Repeat1 } from 'lucide-react';
+-import type { Asset, Attachment, Comment, DraftEdit, Drawing, ReviewMarker, SourceRange, Version } from '../../../../packages/core/types';
++import type { Asset, Attachment, Comment, DraftEdit, Drawing, ReviewMarker, SourceRange, Version, Region } from '../../../../packages/core/types';
+ import { adjacentMarkerFrame, markerAt, markerLoopRange, placeMarkers } from '../../../../packages/core/review-markers.mjs';
+ import { mapFrameBetweenVersions, projectComment } from '../../../../packages/core/comment-projection.mjs';
+ import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
+@@ -28,6 +28,7 @@
+ import { TimelineDetails } from './TimelineDetails';
+ import { TimelineSeekSurface } from './TimelineSeekSurface';
+ import { ClipPlayer, type ClipStage } from './ClipPlayer';
++import { ClipTransform } from './ClipTransform';
+ import { ClipLanes, InsertBlocks } from './ClipLanes';
+ import { ClipBar } from './ClipBar';
+ import { useClipShortcuts } from './useClipShortcuts';
+@@ -299,6 +300,7 @@
+   }, [applyPlayback, mediaState, playback, publishFrame, publishInsert, stepSequence]);
+   const sampleInsert = useCallback(() => samplePlayback(true), [samplePlayback]);
+   const isRunning = useCallback(() => playback.playingRequested, [playback]);
++  const stopAt = useCallback(() => playback.loopEnd === Infinity ? Infinity : toSequence(clock.sequence, playback.loopEnd) / 30, [clock, playback]);
+ 
+   const pauseVideo = useCallback(() => applyPlayback(playback.requestPause()), [applyPlayback, playback]);
+   const preview = usePreviewViewport(surfaceRef, videoRect, asset.id, pauseVideo);
+@@ -592,6 +594,8 @@
+     };
+   }, [playing, version.id, version.mediaUrl, clock, insertOffset, playback, samplePlayback, sequence, shownFrames]);
+ 
++  /** Laid pictures at the playhead that do not fill the frame. They can be taken hold of on the video. */
++  const heldClips = useMemo(() => laidClips.filter((clip): clip is typeof clip & { region: Region } => Boolean(clip.region) && !isInsert(clip) && position >= clip.frameIn && position < clip.frameOut && (clip.region!.w < 0.99 || clip.region!.h < 0.99)), [laidClips, position]);
+   const laneClips = useMemo(() => laidClips.filter(clip => !isInsert(clip)), [laidClips]);
+   const clipLaneCount = useMemo(() => draggedClipId ? null : layoutClipLanes(laneClips).length, [laneClips, draggedClipId]);
+   const clipLanes = useRef(0);
+@@ -841,9 +845,10 @@
+             onPause={() => { const state = mediaState(); if (!state.paused || playback.playingRequested && (state.ended ? stepSequence() : clock.gap)) return; setPlaying(false); applyPlayback(playback.observePause(state)); }}
+             onEnded={() => { if (!mediaState().ended || clock.gap) return; setPlaying(false); samplePlayback(true); }}
+             onError={() => { pauseVideo(); setMediaReady(false); setMediaError(true); }} onClick={pressPicture}/>
+-          {laidClips.length ? <ClipPlayer videoRef={videoRef} stageRef={stageRef} clock={clock} isRunning={isRunning} onInsertTime={sampleInsert} clips={laidClips} position={position} muted={muted} style={overlayStyle}/> : null}
++          {laidClips.length ? <ClipPlayer videoRef={videoRef} stageRef={stageRef} clock={clock} isRunning={isRunning} stopAt={stopAt} onInsertTime={sampleInsert} clips={laidClips} position={position} muted={muted} style={overlayStyle}/> : null}
+           <OverlayEditor drawings={drawings} currentFrame={frame} fallbackFrame={annotationFrame} onFrameSelect={seekFrame} onChange={onDrawingsChange} viewport={preview.rect} enabled={!playing && !imageOverlay && !insertHere} disabledLabel={playing ? undefined : ''} blocked={Boolean(imageOverlay) || editingLocked} blockedLabel={imageOverlay ? '이미지 배치 중' : editingLockLabel ?? '피드백 저장·녹음·첨부 중'} readOnly={annotationsReadOnly} onToolSelect={beginDrawing} onPause={pauseVideo} onBackgroundClick={pressPicture} toolbarHost={overlayToolbarHost} toolsHost={compactTimeline ? null : overlayToolsHost} resetKey={drawingHistoryKey ?? `${version.id}:draft`} onHistoryChange={onDrawingHistoryChange} onInsertDrawings={onInsertDrawings} onCreate={onDrawingCreate} />
+           {caption && captionShown ? <CaptionLayer caption={caption} editor={quick.caption} picture={picture} style={overlayStyle} disabled={quick.disabled} onPress={quick.onEditCaption}/> : null}
++          {clips && !playing && !imageOverlay && heldClips.length ? <ClipTransform clips={heldClips} selectedId={clips.selectedId} style={overlayStyle} disabled={editingLocked} onSelect={selectClip} onPlace={(id, region) => stageRef.current?.place(id, region)} onChange={(id, region) => changeClip(id, { patch: { region }, beside: null })}/> : null}
+           {imageOverlay && !insertHere ? <div className="vi-image-placement-layer" style={overlayStyle}><ImagePlacementOverlay key={imageOverlay.id} preview={imageOverlay} onEditStart={pauseVideo} /></div> : null}
+           {compareVersion ? <span className="vi-viewer-label">{versionName(version)} · 지금 보는 버전</span> : null}
+           {clipDrop !== null ? <div className="vi-clip-drop" role="status"><strong>{dropCut ? `${timecode(dropCut.startFrame)}에 끼워 넣기` : `${positionLabel(clipDrop.position)}에 얹기`}</strong><span>{dropCut ? '뒤 장면이 그만큼 밀려납니다. 아래 줄에 놓으면 덮어 얹습니다.' : '음악·영상 파일을 놓으면 렌더 없이 바로 재생됩니다. 영상을 장면 줄에 놓으면 사이에 끼워집니다.'}</span></div> : null}
+@@ -879,7 +884,7 @@
+           {onToggleMarker ? <button className={`vi-loop-button vi-marker-button${markerHere ? ' active' : ''}`} disabled={editingLocked || mediaError} aria-pressed={markerHere} onClick={toggleMarker} title={`검수 마커 ${versionMarkers.length}개 · 찍기 / 지우기 (B) · 이전 / 다음 마커 ( , / . )`}><Bookmark size={15} fill={markerHere ? 'currentColor' : 'none'} /><span className="vi-tool-label">{markerHere ? '마커 지우기' : '마커'}</span>{versionMarkers.length ? <small className="vi-marker-count">{versionMarkers.length}</small> : null}</button> : null}
+           {markerLoop ? <button className={`vi-loop-button${markerLoopActive ? ' active' : ''}`} disabled={editingLocked || mediaError} aria-pressed={markerLoopActive} onClick={loopMarkers} title={`${timecode(markerLoop.in)}–${timecode(markerLoop.out)} 보기용 반복 · 다음 마커가 없으면 영상 끝까지. 선택 구간도 이 범위로 바뀝니다.`}><Repeat1 size={15} /><span className="vi-tool-label">다음 마커까지 반복</span></button> : null}
+           {clips ? <><button type="button" className="vi-loop-button vi-clip-add" disabled={mediaError || Boolean(clips.uploading)} onClick={chooseClipFiles} title="음악이나 영상을 재생 위치에 얹습니다. 렌더 없이 바로 재생되며, 파일을 화면이나 타임라인에 끌어다 놓아도 됩니다. 영상을 장면 줄에 놓으면 그 사이에 끼워집니다."><Music size={15} aria-hidden="true"/><span>음악·영상 얹기</span></button>
+-            <input ref={clipFileRef} type="file" accept="audio/*,video/*" multiple hidden onChange={event => { const files = [...event.target.files ?? []]; event.target.value = ''; clips.onAddFiles(files, clipFrameRef.current); }}/></> : null}
++            <input ref={clipFileRef} type="file" accept="audio/*,video/*,image/*" multiple hidden onChange={event => { const files = [...event.target.files ?? []]; event.target.value = ''; clips.onAddFiles(files, clipFrameRef.current); }}/></> : null}
+           <label className="vi-playback-speed"><span>보기</span><select aria-label="보기 배속 — 출력 영상에는 적용되지 않음" title="미리보기 재생 배속 ([ / ]). 출력 영상에는 적용되지 않습니다." value={playbackRate} onChange={event => changePlaybackRate(Number(event.target.value))}>{PLAYBACK_RATES.map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
+           {!compactTimeline ? <button className="vi-dock-icon vi-pan-tool" disabled={preview.rect.zoom <= 1} aria-pressed={preview.hand && preview.rect.zoom > 1} onClick={preview.toggleHand} aria-label="확대한 영상 이동" title="이동 도구 (H) · 마우스 가운데 버튼으로도 이동"><Hand size={16}/></button> : null}
+         </div>
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/mixer.ts b/apps/web/src/mixer.ts
+--- a/apps/web/src/mixer.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/apps/web/src/mixer.ts	2026-12-29 09:05:06.553312925 +0000
+@@ -0,0 +1,7 @@
++let context: AudioContext | null = null;
++/** The browser's mixer. One for the whole app; it needs a click or a key before it may be heard. */
++export function mixer() { return context ??= new AudioContext(); }
++if (typeof window !== 'undefined') {
++  const wake = () => { if (mixer().state === 'suspended') void mixer().resume(); };
++  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, wake, { capture: true, passive: true });
++}
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/soundBoard.ts b/apps/web/src/soundBoard.ts
+--- a/apps/web/src/soundBoard.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/apps/web/src/soundBoard.ts	2026-12-29 09:05:06.553299180 +0000
+@@ -0,0 +1,111 @@
++import { createTransport, dueSounds, planSound, soundIsOff, soundKey } from '../../../packages/core/sound-schedule.mjs';
++import type { ResolvedClip } from '../../../packages/core/timeline-clips.mjs';
++import { mixer } from './mixer';
++
++interface Voice { source: AudioBufferSourceNode; level: GainNode; key: string; when: number; due: number }
++interface Moment { seconds: number; rate: number; /** The picture moves right now. */ playing: boolean; /** Someone pressed play, even if the picture has not caught up. */ asked: boolean; /** Joined second a loop turns back at. */ until: number }
++/** A moment of falling sound at the edge of one that is taken away, instead of a click. */
++const RELEASE = 0.006;
++/** What is heard of a sound while the playhead is moved by hand. */
++const SLICE = 0.09, SLICE_END = 0.02;
++/** The playhead settles on its last frame after a pause; that is not a move by hand. */
++const AFTER_PAUSE = 200;
++const sounds = new Map<string, { buffer: AudioBuffer | null; ready: Promise<unknown> }>();
++
++/** Decodes a file once. The same effect in twenty places is one sound in memory. */
++export function decodeSound(url: string, data?: ArrayBuffer) {
++  const known = sounds.get(url);
++  if (known) return known;
++  const entry: { buffer: AudioBuffer | null; ready: Promise<unknown> } = { buffer: null, ready: Promise.resolve() };
++  sounds.set(url, entry);
++  entry.ready = (data ? Promise.resolve(data) : fetch(url).then(answer => { if (!answer.ok) throw new Error(String(answer.status)); return answer.arrayBuffer(); }))
++    .then(bytes => mixer().decodeAudioData(bytes)).then(buffer => { entry.buffer = buffer; }).catch(() => { sounds.delete(url); });
++  return entry;
++}
++
++/** Plays short sounds next to a running video, each on its sample. */
++export function createSoundBoard() {
++  const transport = createTransport(), voices = new Map<string, Voice>(), out = mixer().createGain();
++  out.connect(mixer().destination);
++  let began = 0, running = false, stopped = 0, scrubbed = -1, slices: { source: AudioBufferSourceNode; level: GainNode }[] = [];
++  const stats = { started: 0, again: 0, late: [] as number[] };
++  /** The mixer's time of what is heard right now. Its clock runs ahead of the loudspeaker. */
++  const heard = () => {
++    const context = mixer(), stamp = context.getOutputTimestamp?.();
++    if (stamp?.performanceTime && stamp.contextTime) return stamp.contextTime + (performance.now() - stamp.performanceTime) / 1000;
++    return context.currentTime - (context.outputLatency || context.baseLatency || 0);
++  };
++  const release = ({ source, level }: { source: AudioBufferSourceNode; level: GainNode }) => { const { currentTime } = mixer(); level.gain.cancelScheduledValues(currentTime); level.gain.setTargetAtTime(0, currentTime, RELEASE / 4); source.stop(currentTime + RELEASE * 2); };
++  function drop(id: string) {
++    const voice = voices.get(id);
++    if (!voice) return;
++    voices.delete(id);
++    if (voice.when > mixer().currentTime) { voice.source.stop(); voice.level.disconnect(); } else release(voice);
++  }
++  function play(clip: ResolvedClip, buffer: AudioBuffer) {
++    const context = mixer(), plan = planSound(clip, { transport, mixer: context.currentTime + 0.002, from: began });
++    if (!plan) return;
++    // Between two samples the browser would blend them, which takes the edge off a click.
++    const whole = (seconds: number) => Math.round(seconds * context.sampleRate) / context.sampleRate;
++    plan.when = whole(plan.when); plan.offset = whole(plan.offset);
++    const source = context.createBufferSource(), level = context.createGain();
++    source.buffer = buffer; source.playbackRate.value = plan.rate; level.gain.value = clip.volume;
++    if (plan.levels) {
++      const fade = context.createGain(); fade.gain.setValueAtTime(plan.levels[0].level, plan.when);
++      for (const point of plan.levels.slice(1)) fade.gain.linearRampToValueAtTime(point.level, point.at);
++      source.connect(fade).connect(level);
++    } else source.connect(level);
++    level.connect(out); source.start(plan.when, plan.offset, plan.length);
++    source.onended = () => level.disconnect();
++    voices.set(clip.id, { source, level, key: soundKey(clip), when: plan.when, due: plan.due });
++    stats.started++; stats.late.push(Math.round((plan.when - plan.due) * 1e4) / 10);
++  }
++  /** While the playhead is moved by hand, the sounds under it are heard for a moment. */
++  function scrub(clips: ResolvedClip[], seconds: number) {
++    const context = mixer(), frame = Math.floor(seconds * 30 + 0.001);
++    if (frame === scrubbed) return;
++    scrubbed = frame; slices.forEach(release); slices = [];
++    if (performance.now() - stopped < AFTER_PAUSE) return;
++    if (context.state !== 'running') { void context.resume(); return; }
++    for (const clip of clips) {
++      const buffer = decodeSound(clip.mediaUrl).buffer;
++      if (!buffer || frame < clip.frameIn || frame >= clip.frameOut) continue;
++      const source = context.createBufferSource(), level = context.createGain(), at = context.currentTime + 0.002;
++      source.buffer = buffer; level.gain.setValueAtTime(clip.volume, at); level.gain.setValueAtTime(clip.volume, at + SLICE - SLICE_END); level.gain.linearRampToValueAtTime(0, at + SLICE);
++      source.connect(level).connect(out); source.start(at, (clip.trimIn + frame - clip.frameIn) / 30, SLICE); slices.push({ source, level });
++    }
++  }
++  return {
++    stats, voices, transport,
++    prepare(clips: ResolvedClip[]) { for (const clip of clips) decodeSound(clip.mediaUrl); },
++    /** Hands over what is due and takes back what no longer fits. Called on every frame and every event of the video. */
++    sync(clips: ResolvedClip[], { seconds, rate, playing, asked, until }: Moment) {
++      const context = mixer();
++      if (!playing) {
++        if (running) { running = false; stopped = performance.now(); for (const id of [...voices.keys()]) drop(id); transport.reset(); }
++        if (!asked) scrub(clips, seconds);
++        return;
++      }
++      if (!running) { running = true; began = seconds; slices.forEach(release); slices = []; if (context.state === 'suspended') void context.resume(); }
++      transport.read(seconds, heard(), rate);
++      if (!transport.known) return;
++      const due = dueSounds(clips, { seconds, rate, until }), wanted = new Set(due.map(clip => clip.id)), now = context.currentTime;
++      for (const [id, voice] of voices) if (!wanted.has(id) && (voice.when > now || !clips.some(clip => clip.id === id))) drop(id);
++      for (const clip of due) {
++        const buffer = decodeSound(clip.mediaUrl).buffer, voice = voices.get(clip.id);
++        if (!buffer) continue;
++        if (voice && voice.key === soundKey(clip) && !soundIsOff(clip, voice, transport, now)) {
++          if (Math.abs(voice.level.gain.value - clip.volume) > 0.002) voice.level.gain.setTargetAtTime(clip.volume, now, 0.01);
++          continue;
++        }
++        // A sound that should be heard already starts with the first reading; the others wait until several agree.
++        if (!voice && !transport.steady && transport.mixerAt(clip.frameIn / 30) > now + 0.03) continue;
++        if (voice) { drop(clip.id); stats.again++; }
++        play(clip, buffer);
++      }
++    },
++    set muted(value: boolean) { out.gain.value = value ? 0 : 1; },
++    destroy() { for (const id of [...voices.keys()]) drop(id); setTimeout(() => out.disconnect(), 50); },
++  };
++}
++export type SoundBoard = ReturnType<typeof createSoundBoard>;
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/web/src/useTimelineClips.ts b/apps/web/src/useTimelineClips.ts
+--- a/apps/web/src/useTimelineClips.ts	2026-12-29 05:50:19.252998689 +0000
++++ b/apps/web/src/useTimelineClips.ts	2026-12-29 09:05:06.553322518 +0000
+@@ -1,6 +1,6 @@
+ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+ import type { AppState, ClipMedia, ClipRender, TimelineClip, Version } from '../../../packages/core/types';
+-import { CLIP_LIMIT, clipSequence, clipSignature, createClipPlacement, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
++import { CLIP_LIMIT, clipSequence, clipSignature, createClipPlacement, placeRegion, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
+ import { anchorInSequence, anchorToSequence, insertPlace } from '../../../packages/core/clip-sequence.mjs';
+ import { api, isAbortError, upload } from './api';
+ import { time } from './format';
+@@ -148,7 +148,9 @@
+   const checkRoom = () => { if (current.current.length >= CLIP_LIMIT) throw new Error(`클립은 최대 ${CLIP_LIMIT}개까지 얹을 수 있습니다.`); };
+ 
+   const place = useCallback((file: ClipMedia, target: Version, patch: ClipPatch, beside: ClipChange['beside'] = null) => {
+-    const clip = { id: newId(), ...createClipPlacement({ mediaId: file.id, versionId: target.id, ...patch }, file, target), createdAt: new Date().toISOString() };
++    const asset = latest.current.data?.asset, aspect = file.width && file.height && asset ? file.width / file.height / (asset.width / asset.height) : 1;
++    const region = file.kind === 'image' && !patch.insert && Math.abs(aspect - 1) > 0.02 ? { region: placeRegion('center', 0.5, aspect) } : {};
++    const clip = { id: newId(), ...createClipPlacement({ mediaId: file.id, versionId: target.id, ...region, ...patch }, file, target), createdAt: new Date().toISOString() };
+     checkRoom();
+     commit(placeClip([...current.current, clip], clip.id, {}, beside)); setSelectedId(clip.id);
+     return clip.id;
+@@ -177,7 +179,7 @@
+         } else {
+           const at = follows ? follows.frameOut : anchorToSequence(sequence, anchor.startFrame, anchor.into);
+           if (at >= sequence.frames) { skipped++; continue; }
+-          previous[item.kind] = place(item, target, anchorInSequence(sequence, at)); laid++; pictures ||= item.kind === 'video';
++          previous[item.kind] = place(item, target, anchorInSequence(sequence, at)); laid++; pictures ||= item.kind !== 'audio';
+         }
+         last = `${file.name} · ${time(insert && item.kind === 'video' ? cut.startFrame : anchor.startFrame)}`;
+       }
+@@ -204,7 +206,7 @@
+     const target = latest.current.version;
+     if (!target) return;
+     const { resolved, sequence } = situation(target), clip = resolved.find(item => item.id === id);
+-    if (!clip || clip.kind !== 'video') return;
++    if (!clip || clip.kind === 'audio') return;
+     const { patch, beside } = insertChange(clip, sequence);
+     change(id, { ...patch, versionId: target.id }, beside);
+   }, [change, situation]);
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/clip-graph.mjs b/apps/worker/clip-graph.mjs
+--- a/apps/worker/clip-graph.mjs	2026-12-29 05:29:31.488426353 +0000
++++ b/apps/worker/clip-graph.mjs	2026-12-29 09:15:40.292558917 +0000
+@@ -42,6 +42,13 @@
+   };
+ }
+ 
++/** A still laid over the picture: scaled once, then held for as long as the clip is shown. Fades change how much of it is seen. */
++export function stillPicture(clip, asset, length, from = 0) {
++  const { scale, position } = clipPlace(clip.region, asset), fades = [clip.fadeIn && from < clip.fadeIn ? `fade=t=in:s=${-from}:n=${clip.fadeIn}:alpha=1` : '', clip.fadeOut && from + length > clip.frames - clip.fadeOut ? `fade=t=out:s=${clip.frames - clip.fadeOut - from}:n=${clip.fadeOut}:alpha=1` : ''].filter(Boolean);
++  // Without this the picture is converted with the matrix of old television and a logo changes its colour in HD.
++  return { filter: `format=rgba,${scale},scale=out_color_matrix=${asset.height >= 720 ? 'bt709' : 'bt601'},format=yuva420p${fades.length ? `,loop=loop=-1:size=1,setpts=N/(${FPS}*TB),fps=${FPS},trim=end_frame=${length},${fades.join(',')}` : ''}`, position, held: !fades.length };
++}
++
+ /**
+  * FFmpeg inputs and filters that lay resolved clips (each with a local `path`) over a finished picture and sound.
+  * It applies the rules the browser preview uses: contain-fit inside the region, clips above everything, linear fades.
+@@ -51,6 +58,13 @@
+   let picture = video, input = firstInput;
+   clips.forEach((clip, index) => {
+     const frames = clip.frameOut - clip.frameIn, length = seconds(frames), source = input++;
++    if (clip.kind === 'image') {
++      args.push('-i', clip.path);
++      if (!picture) return;
++      const { filter, position, held } = stillPicture({ ...clip, frames }, asset, frames);
++      filters.push(`[${source}:v:0]${filter}${held ? '' : `,setpts=PTS-STARTPTS+${seconds(clip.frameIn)}/TB`}[clipv${index}]`, `[${picture}][clipv${index}]overlay=${position}:enable='${shownDuring(clip)}':eof_action=${held ? 'repeat' : 'pass'}[clipped${index}]`);
++      picture = `clipped${index}`; return;
++    }
+     // A hair before the frame's timestamp keeps rounding from skipping the first frame.
+     args.push('-ss', String(Math.max(0, clip.trimIn / FPS - (clip.kind === 'video' ? 0.001 : 0))), '-t', String(frames / FPS + 0.2), '-i', clip.path);
+     if (clip.kind === 'video' && picture) {
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/engine.mjs b/apps/worker/engine.mjs
+--- a/apps/worker/engine.mjs	2026-12-29 05:42:23.006349439 +0000
++++ b/apps/worker/engine.mjs	2026-12-29 09:59:50.970855423 +0000
+@@ -191,7 +191,7 @@
+  * export; originals that can only be read from their start, and versions whose scene changes are measured on the way,
+  * are written in one run.
+  */
+-export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], sceneScoresPath, partsAtOnce, onProgress, signal }) {
++export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], captionsOnTop = false, sceneScoresPath, partsAtOnce, onProgress, signal }) {
+   checkCancellation(signal);
+   await mkdir(workingDirectory, { recursive: true });
+   const timelineMap = compileTimeline(asset.durationFrames, ops);
+@@ -218,7 +218,7 @@
+     graphics.push(await batchGraphic(asset, group, graphicCacheDirectory));
+   }
+   const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
+-  const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
++  const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, captionsOnTop, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
+   let written = null;
+   if (!sceneScoresPath) {
+     const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/movie.mjs b/apps/worker/movie.mjs
+--- a/apps/worker/movie.mjs	2026-12-29 05:57:19.738985372 +0000
++++ b/apps/worker/movie.mjs	2026-12-29 09:59:44.189624045 +0000
+@@ -2,7 +2,7 @@
+ import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+ import { availableParallelism } from 'node:os';
+ import { join } from 'node:path';
+-import { clipGraph, clipPlace, openSequence, shownDuring } from './clip-graph.mjs';
++import { clipGraph, clipPlace, openSequence, shownDuring, stillPicture } from './clip-graph.mjs';
+ import { ffmpegPath, ffprobePath, run } from './media-process.mjs';
+ import { movieParts, withinPart } from './movie-parts.mjs';
+ import { mapLimit } from './parallel.mjs';
+@@ -53,16 +53,17 @@
+ }
+ 
+ /** Everything that decides how a part looks, and nothing about where it stands in the video. */
+-function partRecipe(part, { asset, source, graphics, clips }) {
++function partRecipe(part, { asset, source, graphics, clips, captionsOnTop }) {
+   return {
+     renderer: RENDERER, encoder: MOVIE_ENCODER, size: [asset.width, asset.height], frames: part.frames,
+     source: source.identity, scenes: part.scenes,
+     graphics: part.graphics.map(({ graphic, ranges }) => [graphics[graphic].key, graphics[graphic].x, graphics[graphic].y, ranges]),
+-    clips: part.clips.map(({ clip, from, range }) => [clips[clip].identity, clips[clip].region, from, range]),
++    clips: part.clips.map(({ clip, from, range }) => [clips[clip].identity, clips[clip].region, clips[clip].kind === 'image' ? stillPicture(clips[clip], asset, range.frameOut - range.frameIn, from).filter : from, range]),
++    ...(captionsOnTop && part.graphics.length && part.clips.length ? { captionsOnTop } : {}),
+   };
+ }
+ 
+-async function encodePart(part, { asset, source, graphics, clips, path, threads, signal, onProgress }) {
++async function encodePart(part, { asset, source, graphics, clips, captionsOnTop, path, threads, signal, onProgress }) {
+   const { frames, scenes, gap } = part, size = `scale=${asset.width}:${asset.height},setsar=1`, filters = [];
+   const from = gap ? 0 : Math.min(...scenes.map(scene => scene.from)), to = gap ? 1 : Math.max(...scenes.map(scene => scene.to));
+   const opened = openPictures(source.path, source.clock, source.clock.first, from, to, 0), args = [...opened.args];
+@@ -74,20 +75,32 @@
+     filters.push(scenes.length > 1 ? `${scenes.map((_, index) => `[p${index}]`).join('')}concat=n=${scenes.length}:v=1:a=0,settb=1/${FPS}[base]` : `[p0]settb=1/${FPS}[base]`);
+   }
+   let input = 1, picture = 'base';
+-  for (const { graphic, ranges } of part.graphics) {
+-    const { path: image, x, y } = graphics[graphic], next = `v${input}`;
+-    args.push('-threads', '1', '-i', image);
+-    filters.push(`[${picture}][${input}:v:0]overlay=x=${x}:y=${y}:enable='${ranges.map(shownDuring).join('+')}':eof_action=repeat[${next}]`);
+-    picture = next; input++;
+-  }
+-  for (const { clip, from: first, range } of part.clips) {
+-    const { path: video, clock, region } = clips[clip], length = range.frameOut - range.frameIn, next = `v${input}`;
+-    const { scale, position } = clipPlace(region, asset), laid = openPictures(video, clock, clock.begins, first, first + length, input);
+-    args.push(...laid.args);
+-    filters.push(`${laid.filter},setpts=PTS-${first},${scale},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${length},setpts=PTS+${range.frameIn}[c${input}]`);
+-    filters.push(`[${picture}][c${input}]overlay=${position}:enable='${shownDuring(range)}':eof_action=pass[${next}]`);
+-    picture = next; input++;
+-  }
++  const layGraphics = () => {
++    for (const { graphic, ranges } of part.graphics) {
++      const { path: image, x, y } = graphics[graphic], next = `v${input}`;
++      args.push('-threads', '1', '-i', image);
++      filters.push(`[${picture}][${input}:v:0]overlay=x=${x}:y=${y}:enable='${ranges.map(shownDuring).join('+')}':eof_action=repeat[${next}]`);
++      picture = next; input++;
++    }
++  };
++  const layClips = () => {
++    for (const { clip, from: first, range } of part.clips) {
++      const { path: video, clock, region, kind } = clips[clip], length = range.frameOut - range.frameIn, next = `v${input}`;
++      if (kind === 'image') {
++        const { filter, position, held } = stillPicture(clips[clip], asset, length, first);
++        args.push('-threads', '1', '-i', video);
++        filters.push(`[${input}:v:0]${filter}${held ? '' : `,settb=1/${FPS},setpts=N+${range.frameIn}`}[c${input}]`, `[${picture}][c${input}]overlay=${position}:enable='${shownDuring(range)}':eof_action=${held ? 'repeat' : 'pass'}[${next}]`);
++        picture = next; input++; continue;
++      }
++      const { scale, position } = clipPlace(region, asset), laid = openPictures(video, clock, clock.begins, first, first + length, input);
++      args.push(...laid.args);
++      filters.push(`${laid.filter},setpts=PTS-${first},${scale},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${length},setpts=PTS+${range.frameIn}[c${input}]`);
++      filters.push(`[${picture}][c${input}]overlay=${position}:enable='${shownDuring(range)}':eof_action=pass[${next}]`);
++      picture = next; input++;
++    }
++  };
++  // The page shows a draft's captions over laid videos. In a rendered version they are part of the picture below.
++  if (captionsOnTop) { layClips(); layGraphics(); } else { layGraphics(); layClips(); }
+   const partial = `${path}.${randomUUID()}.tmp`;
+   try {
+     const report = await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-copyts', ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames), ...MOVIE_ENCODER, '-threads', String(threads), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial], { durationSeconds: frames / FPS, onProgress, quiet: true, signal });
+@@ -125,20 +138,20 @@
+  * export after a small change only encodes what changed. Answers null when the original has to be read from its start.
+  * `mostAtOnce` sets how many parts are encoded side by side; by default the number of cores decides.
+  */
+-export async function writeMovie({ asset, sourcePath, timelineMap, sequence, graphics, clips, sound, directory, outputPath, mostAtOnce, onProgress, signal }) {
+-  const shown = clips.filter(clip => clip.kind === 'video');
+-  const [clock, version, ...laid] = await Promise.all([pictureClock(sourcePath, { signal }), toolVersion(), ...shown.map(clip => pictureClock(clip.path, { signal }))]);
++export async function writeMovie({ asset, sourcePath, timelineMap, sequence, graphics, clips, captionsOnTop = false, sound, directory, outputPath, mostAtOnce, onProgress, signal }) {
++  const shown = clips.filter(clip => clip.kind !== 'audio');
++  const [clock, version, ...laid] = await Promise.all([pictureClock(sourcePath, { signal }), toolVersion(), ...shown.map(clip => clip.kind === 'image' ? {} : pictureClock(clip.path, { signal }))]);
+   if (!clock || laid.some(item => !item)) return null;
+   await mkdir(directory, { recursive: true });
+   const context = {
+-    asset, graphics, source: { path: sourcePath, clock, identity: await identity(sourcePath) },
+-    clips: await Promise.all(shown.map(async (clip, index) => ({ ...clip, clock: laid[index], identity: await identity(clip.path) }))),
++    asset, graphics, captionsOnTop, source: { path: sourcePath, clock, identity: await identity(sourcePath) },
++    clips: await Promise.all(shown.map(async (clip, index) => ({ ...clip, frames: clip.frameOut - clip.frameIn, clock: laid[index], identity: await identity(clip.path) }))),
+   };
+   const parts = movieParts(timelineMap, sequence).map(part => {
+     const { start, frames, frameIn } = part, placed = {
+       ...part,
+       graphics: part.gap ? [] : graphics.flatMap(({ ranges }, graphic) => { const inside = ranges.map(range => withinPart(range, frameIn, frames)).filter(Boolean); return inside.length ? [{ graphic, ranges: inside }] : []; }),
+-      clips: context.clips.flatMap((clip, index) => { const range = withinPart(clip, start, frames); return range ? [{ clip: index, from: clip.trimIn + Math.max(0, start - clip.frameIn), range }] : []; }),
++      clips: context.clips.flatMap((clip, index) => { const range = withinPart(clip, start, frames); return range ? [{ clip: index, from: (clip.kind === 'image' ? 0 : clip.trimIn) + Math.max(0, start - clip.frameIn), range }] : []; }),
+     };
+     const name = `${digest([version, partRecipe(placed, context)])}.mp4`;
+     return { ...placed, name, path: join(directory, name) };
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/server.mjs b/apps/worker/server.mjs
+--- a/apps/worker/server.mjs	2026-12-29 05:11:16.329150552 +0000
++++ b/apps/worker/server.mjs	2026-12-29 09:59:50.972027186 +0000
+@@ -301,7 +301,7 @@
+   const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
+   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
+   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
+-  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
++  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind !== 'audio') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
+   const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
+   if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
+@@ -311,7 +311,7 @@
+     try {
+       if (record.mode === 'audio') await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
+       // Drafts and picture clips are rendered from the preserved source and this version's operations, never from a re-encode.
+-      else await renderVideo({ ...options, sourcePath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
++      else await renderVideo({ ...options, sourcePath, ops: snapshot, files, captionsOnTop: Boolean(version.live), workingDirectory: join(storageRoot, 'jobs', id) });
+       controller.signal.throwIfAborted();
+       data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
+       Object.assign(record, { status: 'completed', progress: 100, mediaUrl: `/media/${id}`, completedAt: now() });
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/sound-mix.mjs b/apps/worker/sound-mix.mjs
+--- a/apps/worker/sound-mix.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/apps/worker/sound-mix.mjs	2026-12-29 09:05:06.555409756 +0000
+@@ -0,0 +1,37 @@
++import { spawn } from 'node:child_process';
++import { ffmpegPath } from './media-process.mjs';
++
++const RATE = 48_000, SIDES = 2, PER_FRAME = RATE / 30, BLOCK = RATE;
++/** Decodes a whole short sound to 48 kHz stereo. A mono sound goes to both sides at full level, as browsers do it. */
++export function decodeSound(path, channels, { signal } = {}) {
++  return new Promise((resolve, reject) => {
++    const child = spawn(ffmpegPath, ['-v', 'error', '-i', path, '-map', '0:a:0', '-af', channels === 1 ? 'pan=stereo|c0=c0|c1=c0' : 'aformat=channel_layouts=stereo', '-ar', String(RATE), '-f', 'f32le', '-'], { signal, stdio: ['ignore', 'pipe', 'ignore'] }), chunks = [];
++    child.stdout.on('data', chunk => chunks.push(chunk)); child.on('error', reject);
++    child.on('close', code => { if (code) { reject(new Error('소리를 읽지 못했습니다.')); return; } const bytes = Buffer.concat(chunks), whole = bytes.length - bytes.length % 8; resolve(new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + whole))); });
++  });
++}
++
++/**
++ * Many short sounds as one track, written block by block, so a long video needs no more memory than a short one. Every
++ * sound begins exactly at its frame (1600 samples each) and has the preview's straight fades.
++ */
++export async function* mixSounds(clips, frames, { signal } = {}) {
++  const files = new Map();
++  await Promise.all([...new Map(clips.map(clip => [clip.path, clip])).values()].map(async clip => { files.set(clip.path, await decodeSound(clip.path, clip.channels, { signal })); }));
++  const placed = clips.map(clip => ({ data: files.get(clip.path), at: clip.frameIn * PER_FRAME, from: clip.trimIn * PER_FRAME, length: (clip.frameOut - clip.frameIn) * PER_FRAME, volume: clip.volume, rise: clip.fadeIn * PER_FRAME, fall: clip.fadeOut * PER_FRAME })).sort((left, right) => left.at - right.at);
++  let next = 0, sounding = [];
++  for (let start = 0; start < frames * PER_FRAME; start += BLOCK) {
++    const size = Math.min(BLOCK, frames * PER_FRAME - start), out = new Float32Array(size * SIDES);
++    while (next < placed.length && placed[next].at < start + size) sounding.push(placed[next++]);
++    sounding = sounding.filter(sound => sound.at + sound.length > start);
++    for (const { data, at, from, length, volume, rise, fall } of sounding) {
++      for (let sample = Math.max(start, at); sample < Math.min(start + size, at + length); sample++) {
++        const into = sample - at, source = (from + into) * SIDES;
++        if (source + 1 >= data.length) break;
++        const level = volume * Math.min(rise ? Math.min(1, into / rise) : 1, fall ? Math.min(1, (length - into) / fall) : 1), target = (sample - start) * SIDES;
++        out[target] += data[source] * level; out[target + 1] += data[source + 1] * level;
++      }
++    }
++    yield Buffer.from(out.buffer);
++  }
++}
+diff -ruN -x node_modules -x dist -x .git -x storage a/apps/worker/timeline-clips.mjs b/apps/worker/timeline-clips.mjs
+--- a/apps/worker/timeline-clips.mjs	2026-12-28 07:50:49.935585483 +0000
++++ b/apps/worker/timeline-clips.mjs	2026-12-29 09:05:06.555585767 +0000
+@@ -2,6 +2,7 @@
+ import { join } from 'node:path';
+ import { FPS, ffmpegPath, probe, run } from './engine.mjs';
+ import { clipGraph, stereo } from './clip-graph.mjs';
++import { STILL_FRAMES } from '../../packages/core/timeline-clips.mjs';
+ 
+ const fail = message => Object.assign(new Error(message), { status: 400 });
+ export const CLIP_MAX_BYTES = 2_000_000_000;
+@@ -23,6 +24,8 @@
+  * decoding only takes a moment, seeking is sample accurate, and the sound is not compressed a second time.
+  */
+ export async function prepareClipMedia({ uploadPath, directory, id, signal }) {
++  const still = await prepareStill({ uploadPath, directory, id });
++  if (still) return still;
+   let info;
+   try { info = await probe(uploadPath, { signal }); }
+   catch (error) { if (signal?.aborted) throw error; throw fail('이 파일은 읽을 수 없습니다. 음악이나 영상 파일인지 확인해 주세요.'); }
+@@ -47,6 +50,17 @@
+   } catch (error) { await rm(temporary, { force: true }); throw error; }
+ }
+ 
++/** A still image as the browser and the exporter both read it: upright, not larger than needed, with its transparency. Null for anything else. */
++async function prepareStill({ uploadPath, directory, id }) {
++  const sharp = (await import('sharp')).default;
++  let info;
++  try { info = await sharp(uploadPath, { limitInputPixels: 120_000_000 }).metadata(); } catch { return null; }
++  if ((info.pages ?? 1) > 1 || !['jpeg', 'png', 'webp', 'gif', 'heif', 'avif', 'tiff'].includes(info.format)) return null;
++  const clear = Boolean(info.hasAlpha), path = join(directory, `${id}.${clear ? 'png' : 'jpg'}`), image = sharp(uploadPath, { limitInputPixels: 120_000_000 }).rotate().resize(DIRECT_MAX_SIDE, DIRECT_MAX_SIDE, { fit: 'inside', withoutEnlargement: true });
++  const { width, height } = await (clear ? image.png() : image.jpeg({ quality: 93, chromaSubsampling: '4:4:4' })).toFile(path);
++  return { path, kind: 'image', mimeType: clear ? 'image/png' : 'image/jpeg', durationFrames: STILL_FRAMES, hasAudio: false, prepared: 'converted', width, height };
++}
++
+ function describe(path, kind, info, prepared) {
+   const video = kind === 'video' ? info.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic) : undefined;
+   const audio = info.streams.find(stream => stream.codec_type === 'audio');
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/clip-region.d.mts b/packages/core/clip-region.d.mts
+--- a/packages/core/clip-region.d.mts	1970-01-01 00:00:00.000000000 +0000
++++ b/packages/core/clip-region.d.mts	2026-12-29 09:05:06.547184498 +0000
+@@ -0,0 +1,5 @@
++import type { Region } from './types';
++export const REGION_MIN: number;
++export type Corner = 'nw' | 'ne' | 'sw' | 'se';
++export function moveRegion(region: Region, dx: number, dy: number, reach?: { reachX?: number; reachY?: number }): { region: Region; lines: { x: number | null; y: number | null } };
++export function resizeRegion(region: Region, corner: Corner, dx: number, dy: number): Region;
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/clip-region.mjs b/packages/core/clip-region.mjs
+--- a/packages/core/clip-region.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/packages/core/clip-region.mjs	2026-12-29 09:05:06.547174140 +0000
+@@ -0,0 +1,37 @@
++/** Moving and resizing a laid picture on the video itself. Everything is in shares of the frame, like the saved region. */
++const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
++/** The smallest side `validateClip` accepts. */
++export const REGION_MIN = 0.05;
++/** Lines a dragged picture sticks to: the frame's edges, its middle, and the margin the named positions keep. */
++const LINES = [0, 0.03, 0.5, 0.97, 1];
++
++/** Moves the nearest of `edges` onto a line within `reach`. Answers how far to move and the line, if any. */
++function snap(edges, reach) {
++  let best = null;
++  for (const edge of edges) for (const line of LINES) {
++    const by = line - edge;
++    // The middle only holds the middle of the picture, never one of its sides.
++    if ((line === 0.5) !== (edge === edges[1])) continue;
++    if (Math.abs(by) <= reach && (!best || Math.abs(by) < Math.abs(best.by))) best = { by, line };
++  }
++  return best;
++}
++
++export function moveRegion(region, dx, dy, { reachX = 0, reachY = 0 } = {}) {
++  let x = clamp(region.x + dx, 0, 1 - region.w), y = clamp(region.y + dy, 0, 1 - region.h);
++  const across = snap([x, x + region.w / 2, x + region.w], reachX), down = snap([y, y + region.h / 2, y + region.h], reachY);
++  if (across) x = clamp(x + across.by, 0, 1 - region.w);
++  if (down) y = clamp(y + down.by, 0, 1 - region.h);
++  return { region: { ...region, x, y }, lines: { x: across?.line ?? null, y: down?.line ?? null } };
++}
++
++/** Pulls one corner; the opposite one stays. The picture keeps its shape, so it is never squeezed or given bars. */
++export function resizeRegion(region, corner, dx, dy) {
++  const right = corner.includes('e'), low = corner.includes('s'), shape = region.h / region.w;
++  const anchorX = right ? region.x : region.x + region.w, anchorY = low ? region.y : region.y + region.h;
++  // The pointer decides by the direction it moved furthest in.
++  const byWidth = (right ? dx : -dx) / region.w, byHeight = (low ? dy : -dy) / region.h, scale = 1 + (Math.abs(byWidth) > Math.abs(byHeight) ? byWidth : byHeight);
++  const room = Math.min(right ? 1 - anchorX : anchorX, (low ? 1 - anchorY : anchorY) / shape), least = Math.max(REGION_MIN, REGION_MIN / shape);
++  const w = clamp(region.w * scale, Math.min(least, room), room), h = w * shape;
++  return { x: right ? anchorX : anchorX - w, y: low ? anchorY : anchorY - h, w, h };
++}
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/sound-schedule.d.mts b/packages/core/sound-schedule.d.mts
+--- a/packages/core/sound-schedule.d.mts	1970-01-01 00:00:00.000000000 +0000
++++ b/packages/core/sound-schedule.d.mts	2026-12-29 09:05:06.543621406 +0000
+@@ -0,0 +1,11 @@
++import type { ResolvedClip } from './timeline-clips.mjs';
++export const SOUND_MAX_FRAMES: number;
++export const SOUND_AHEAD: number;
++export function playsDecoded(clip: ResolvedClip): boolean;
++export interface Transport { read(seconds: number, mixer: number, rate?: number): void; readonly steady: boolean; readonly known: boolean; readonly rate: number; mixerAt(seconds: number): number; reset(): void }
++export function createTransport(): Transport;
++export interface SoundPlan { when: number; offset: number; length: number; rate: number; due: number; levels: { at: number; level: number }[] | null }
++export function planSound(clip: ResolvedClip, input: { transport: Transport; mixer: number; from: number }): SoundPlan | null;
++export function soundKey(clip: ResolvedClip): string;
++export function dueSounds(clips: ResolvedClip[], input: { seconds: number; rate: number; until?: number }): ResolvedClip[];
++export function soundIsOff(clip: ResolvedClip, voice: { when: number; due: number }, transport: Transport, mixer: number): boolean;
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/sound-schedule.mjs b/packages/core/sound-schedule.mjs
+--- a/packages/core/sound-schedule.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/packages/core/sound-schedule.mjs	2026-12-29 09:26:25.214255174 +0000
+@@ -0,0 +1,82 @@
++/**
++ * Short sounds that start on the sample. A media element answers play() some 20 to 100 ms later and only the page's next
++ * frame can correct it; a decoded sound is handed to the browser's mixer ahead of time together with the moment it is due.
++ * Everything here is plain arithmetic: `mixer` seconds are the mixer's own clock, `seconds` are the joined timeline.
++ */
++const FPS = 30;
++/** Longer sounds stay in a media element: a minute of decoded stereo takes 23 MB. */
++export const SOUND_MAX_FRAMES = 30 * FPS;
++/** Sounds are handed over this long before their turn; a hidden tab looks only once a second. */
++export const SOUND_AHEAD = 1.25;
++/**
++ * A running video says where it is in steps of one sound buffer, so single readings scatter by some 8 ms and the middle
++ * of the last two seconds by 2. One further off than JUMP is a real jump, a joint or a stall.
++ */
++const JUMP = 0.025, READINGS = 120, STEADY = 3;
++/** Right after play() a video says it is further than what is heard. How much is learned at every start; this is for the first one. */
++const FIRST_LAG = [0.05, 0.035, 0.022, 0.012], LEARN_AFTER = 30;
++/** How far the clock may move before a sound that waits is handed over again, and before one that is heard is. */
++const WAITING_OFF = 0.003, HEARD_OFF = 0.06;
++/** Playback that begins on a sound, or this shortly before it, plays the sound from its first sample, however late the video got going. */
++const WHOLE = 0.15;
++
++export const playsDecoded = clip => clip.kind === 'audio' && clip.mediaFrames <= SOUND_MAX_FRAMES;
++
++/** Where the timeline is on the mixer's clock, from many readings of a video that runs. */
++export function createTransport() {
++  let offsets = [], rate = 1, last = null, seen = 0, first = [], lag = [...FIRST_LAG];
++  const restart = () => { offsets = []; last = null; seen = 0; first = []; };
++  const middle = () => { const sorted = [...offsets].sort((left, right) => left - right); return sorted[sorted.length >> 1]; };
++  return {
++    /** The video says it is at `seconds` while the mixer is at `mixer`. */
++    read(seconds, mixer, nextRate = 1) {
++      const offset = mixer - seconds / nextRate;
++      if (nextRate !== rate) restart();
++      rate = nextRate;
++      // A video that was asked to play stands still for a moment; those readings would put every sound too early.
++      const moved = last !== null && seconds > last.seconds + 1e-4;
++      last = { seconds, mixer };
++      if (!moved) return;
++      if (seen < lag.length) { first[seen] = offset; offsets = [offset + lag[seen++]]; return; }
++      if (seen++ === lag.length || Math.abs(offset - middle()) > JUMP) offsets = [];
++      offsets.push(offset); if (offsets.length > READINGS) offsets.shift();
++      if (offsets.length === LEARN_AFTER && first.length) { const settled = middle(); lag = lag.map((value, index) => value + (settled - first[index] - value) / 2); first = []; }
++    },
++    /** Enough readings agree. */
++    get steady() { return seen > lag.length && offsets.length >= STEADY; },
++    get known() { return offsets.length > 0; },
++    get rate() { return rate; },
++    mixerAt: seconds => middle() + seconds / rate,
++    reset: restart,
++  };
++}
++
++/** One sound as the mixer needs it: when, from where in the file, how long, and its level over time. */
++export function planSound(clip, { transport, mixer, from }) {
++  const start = clip.frameIn / FPS, end = clip.frameOut / FPS, rate = transport.rate, due = transport.mixerAt(start);
++  let when = due, skipped = 0;
++  if (due < mixer) {
++    when = mixer;
++    // Begun on the sound: its attack is worth more than a few late milliseconds. Begun inside it: go on where it would be.
++    skipped = start >= from - 0.02 && mixer - due < WHOLE ? 0 : (mixer - due) * rate;
++  }
++  const length = end - start - skipped;
++  if (length <= 0) return null;
++  const rise = clip.fadeIn / FPS, fall = clip.fadeOut / FPS, total = end - start;
++  const level = at => Math.min(rise ? Math.min(1, at / rise) : 1, fall ? Math.max(0, Math.min(1, (total - at) / fall)) : 1);
++  // Straight lines between these points are the exporter's linear fades.
++  const corners = [skipped, rise, total - fall, total].filter((at, index, all) => at >= skipped && at <= total && all.indexOf(at) === index).sort((left, right) => left - right);
++  return { when, offset: clip.trimIn / FPS + skipped, length, rate, due, levels: rise || fall ? corners.map(at => ({ at: when + (at - skipped) / rate, level: level(at) })) : null };
++}
++
++/** What identifies a sound that was handed over. A change of anything here means handing it over again; its level does not. */
++export const soundKey = clip => [clip.mediaId, clip.frameIn, clip.frameOut, clip.trimIn, clip.fadeIn, clip.fadeOut].join();
++
++/** Which sounds are due soon or heard now, and which that were handed over no longer fit. */
++export function dueSounds(clips, { seconds, rate, until = Infinity }) {
++  return clips.filter(clip => clip.frameOut / FPS > seconds && clip.frameIn / FPS < Math.min(until, seconds + SOUND_AHEAD * rate));
++}
++export function soundIsOff(clip, voice, transport, mixer) {
++  const moved = Math.abs(transport.mixerAt(clip.frameIn / FPS) - voice.due);
++  return moved > (voice.when > mixer ? WAITING_OFF : HEARD_OFF);
++}
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/timeline-clips.d.mts b/packages/core/timeline-clips.d.mts
+--- a/packages/core/timeline-clips.d.mts	2026-12-29 00:17:53.354523102 +0000
++++ b/packages/core/timeline-clips.d.mts	2026-12-29 09:05:06.546682917 +0000
+@@ -4,11 +4,15 @@
+ export const CLIP_LIMIT: number;
+ export const CLIP_MIN_FRAMES: number;
+ export const CLIP_FADE_MAX_FRAMES: number;
++export const STILL_FRAMES: number;
++export function hasPicture(kind: string | undefined): boolean;
+ export const CLIP_FULL_REGION: Readonly<Region>;
+ 
+ /** A clip in joined timeline frames of one version, ready to play or export. */
+ export interface ResolvedClip {
+-  id: string; mediaId: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
++  id: string; mediaId: string; kind: 'audio' | 'video' | 'image'; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
++  /** Length of the whole file, which decides how it is played. */
++  mediaFrames: number;
+   frameIn: number; frameOut: number; trimIn: number;
+   volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region;
+   /** Set for an insert: the version frame it opens the timeline in front of. */
+@@ -31,6 +35,7 @@
+ export function clipSignature(versionId: string, resolved: ResolvedClip[]): string;
+ export function splitClip<T extends ClipPlacement>(clip: T, resolved: ResolvedClip, versionId: string, frame: number, sequence?: Sequence | null): { left: T; right: T } | null;
+ export function clipGain(clip: ResolvedClip, seconds: number): number;
++export function clipOpacity(clip: ResolvedClip, seconds: number): number;
+ export function originalGain(clips: ResolvedClip[], seconds: number): number;
+ export function originalGainRanges(clips: ResolvedClip[]): { frameIn: number; frameOut: number; gain: number }[];
+ export interface ClipPlaybackInput { seconds: number; playing: boolean; mediaTime: number; mediaPaused: boolean; mediaSeeking?: boolean; correcting?: boolean; /** Seconds of the version to start early by. */ startLead?: number }
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/timeline-clips.mjs b/packages/core/timeline-clips.mjs
+--- a/packages/core/timeline-clips.mjs	2026-12-29 00:17:53.354256639 +0000
++++ b/packages/core/timeline-clips.mjs	2026-12-29 09:05:06.546566706 +0000
+@@ -10,23 +10,29 @@
+  * back. Placement is canonical 30 fps and half-open. `trimIn` counts frames into the clip's own media.
+  */
+ const FPS = 30;
+-export const CLIP_LIMIT = 40;
++export const CLIP_LIMIT = 400;
+ export const CLIP_MIN_FRAMES = 3;
+ export const CLIP_FADE_MAX_FRAMES = 300;
++/**
++ * A still is kept as a file this long that shows one picture. A new clip uses its middle, so both ends can be drawn out.
++ */
++export const STILL_FRAMES = 1200 * FPS;
++const STILL_LENGTH = 3 * FPS;
++export const hasPicture = kind => kind === 'video' || kind === 'image';
+ export const CLIP_FULL_REGION = Object.freeze({ x: 0, y: 0, w: 1, h: 1 });
+ 
+ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+ const invalid = message => Object.assign(new Error(message), { status: 400 });
+ const EDITABLE = ['versionId', 'startFrame', 'trimIn', 'durationFrames', 'volume', 'originalVolume', 'fadeIn', 'fadeOut', 'region', 'insert', 'into'];
+ /** Longest stretch of inserted video a clip can start in. */
+-const INTO_MAX_FRAMES = CLIP_LIMIT * 600 * FPS;
++const INTO_MAX_FRAMES = 40 * 600 * FPS;
+ 
+ /** Checks a complete placement and returns only known fields. Throws a readable 400 error. */
+ export function validateClip(value, media, version) {
+   if (!media) throw invalid('얹을 음악이나 영상 파일을 찾지 못했습니다.');
+   if (!version) throw invalid('클립을 얹을 버전을 찾지 못했습니다.');
+   const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, insert = false } = value, into = value.into ?? null;
+-  if (typeof insert !== 'boolean' || insert && media.kind !== 'video') throw invalid('끼워 넣기는 영상 클립에서만 할 수 있습니다.');
++  if (typeof insert !== 'boolean' || insert && !hasPicture(media.kind)) throw invalid('끼워 넣기는 영상 클립에서만 할 수 있습니다.');
+   if (into !== null && (insert || !Number.isInteger(into) || into < 0 || into > INTO_MAX_FRAMES)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
+   // The end of the version is a place only for inserts and for clips that start over one inserted there.
+   if (!Number.isInteger(startFrame) || startFrame < 0 || startFrame > version.durationFrames - (insert || into !== null ? 0 : 1)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
+@@ -34,7 +40,7 @@
+   for (const [name, gain] of [['클립', volume], ['원본', originalVolume]]) if (!Number.isFinite(gain) || gain < 0 || gain > 1) throw invalid(`${name} 음량은 0~100% 사이로 지정해 주세요.`);
+   for (const fade of [fadeIn, fadeOut]) if (!Number.isInteger(fade) || fade < 0 || fade > CLIP_FADE_MAX_FRAMES) throw invalid('페이드는 0~10초 사이로 지정해 주세요.');
+   const clean = { mediaId: media.id, versionId: version.id, startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, ...(insert ? { insert } : {}), ...(into === null ? {} : { into }) };
+-  if (media.kind !== 'video') {
++  if (!hasPicture(media.kind)) {
+     if (region !== undefined) throw invalid('화면 위치는 영상 클립에서만 지정할 수 있습니다.');
+     return clean;
+   }
+@@ -47,10 +53,10 @@
+ /** A new clip plays the whole file from the playhead at full level unless the caller says otherwise. */
+ export function createClipPlacement(input, media, version) {
+   if (!plainObject(input) || Object.keys(input).some(key => key !== 'mediaId' && !EDITABLE.includes(key))) throw invalid('클립 형식이 유효하지 않습니다.');
+-  const trimIn = input.trimIn ?? 0;
++  const still = media?.kind === 'image', trimIn = input.trimIn ?? (still ? STILL_FRAMES / 2 : 0);
+   return validateClip({
+-    trimIn, durationFrames: media ? media.durationFrames - trimIn : 0, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0,
+-    ...(media?.kind === 'video' ? { region: { ...CLIP_FULL_REGION } } : {}), ...input,
++    trimIn, durationFrames: still ? STILL_LENGTH : media ? media.durationFrames - trimIn : 0, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0,
++    ...(hasPicture(media?.kind) ? { region: { ...CLIP_FULL_REGION } } : {}), ...input,
+   }, media, version);
+ }
+ 
+@@ -86,7 +92,7 @@
+   const inserts = placed.filter(item => item.clip.insert).map(item => ({ ...item, scene: scene(item) }))
+     .sort((a, b) => a.at - b.at || (a.scene === b.scene ? 0 : a.scene - b.scene) || a.index - b.index);
+   const sequence = buildSequence(version.durationFrames, inserts.map(({ clip, at }) => ({ id: clip.id, at, length: clip.durationFrames })));
+-  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region } : {}), ...extra });
++  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, mediaFrames: file.durationFrames, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(hasPicture(file.kind) ? { region: clip.region } : {}), ...extra });
+   return [
+     // An insert is the picture at that time, so it fills the frame and lies under every other clip.
+     ...inserts.map((item, index) => resolved(item, sequence.gaps[index].start, { insertAt: item.at, originalVolume: 1, region: { ...CLIP_FULL_REGION } })),
+@@ -151,6 +157,11 @@
+   return clip.volume * rise * fall;
+ }
+ 
++/** How much of a still is seen; its fades are the same straight lines as those of a sound. */
++export function clipOpacity(clip, seconds) {
++  return Math.round(clipGain({ ...clip, volume: 1 }, seconds) * 1000) / 1000;
++}
++
+ /** The version's own sound while clips play: the quietest request wins where clips overlap. */
+ export function originalGain(clips, seconds) {
+   return clips.reduce((gain, clip) => activeAt(clip, seconds) ? Math.min(gain, clip.originalVolume) : gain, 1);
+@@ -169,6 +180,8 @@
+ }
+ 
+ /** Beyond this a jump is less noticeable than catching up; below it the clip briefly runs a little faster or slower. */
++/** A clip that has begun to move this long before its turn is still the start of that turn. */
++const MAX_LEAD = 0.35;
+ const SEEK_DRIFT = 0.25, NUDGE_DRIFT = 0.045, SETTLED_DRIFT = 0.012, NUDGE = 0.05, STILL_DRIFT = 0.017;
+ 
+ /**
+@@ -181,7 +194,11 @@
+   const target = clip.trimIn / FPS + clamp(seconds - clip.frameIn / FPS, 0, (clip.frameOut - clip.frameIn) / FPS);
+   const drift = mediaTime - target, still = { active, gain, play: false, rate: 1, correcting: false };
+   // Sound needs a moment to come out after play(), so a clip starts silently that much early and is heard on its frame.
+-  if (playing && !mediaSeeking && seconds < clip.frameIn / FPS && clip.frameIn / FPS - seconds <= startLead && (!mediaPaused || Math.abs(drift) <= STILL_DRIFT)) return { ...still, play: true, seekTo: null };
++  const wait = clip.frameIn / FPS - seconds;
++  if (playing && !mediaSeeking && wait > 0 && mediaPaused && wait <= startLead && Math.abs(drift) <= STILL_DRIFT) return { ...still, play: true, seekTo: null };
++  // Once it moves it stays on its way, unheard, and only slows down when it would be there too soon. Stopping it to go
++  // back to its first frame takes a jump, and that jump is still under way when its turn comes.
++  if (playing && !mediaSeeking && wait > 0 && !mediaPaused && wait <= MAX_LEAD && drift >= -STILL_DRIFT && drift < MAX_LEAD) return { ...still, play: true, seekTo: null, rate: clamp(1 - drift / Math.max(wait, 0.02), 0.25, 1) };
+   if (!active || !playing) return { ...still, seekTo: !mediaSeeking && seconds < clip.frameOut / FPS && Math.abs(drift) > STILL_DRIFT ? target : null };
+   if (mediaSeeking) return { ...still, play: true, seekTo: null };
+   if (Math.abs(drift) > (mediaPaused ? NUDGE_DRIFT : SEEK_DRIFT)) return { ...still, play: true, seekTo: target };
+@@ -226,7 +243,7 @@
+   const lanes = [];
+   for (const kind of ['video', 'audio']) {
+     const rows = [];
+-    for (const clip of clips.filter(item => item.kind === kind).sort((a, b) => a.frameIn - b.frameIn || a.frameOut - b.frameOut)) {
++    for (const clip of clips.filter(item => hasPicture(item.kind) === (kind === 'video')).sort((a, b) => a.frameIn - b.frameIn || a.frameOut - b.frameOut)) {
+       const row = rows.find(items => items.at(-1).frameOut <= clip.frameIn);
+       if (row) row.push(clip); else rows.push([clip]);
+     }
+diff -ruN -x node_modules -x dist -x .git -x storage a/packages/core/types.ts b/packages/core/types.ts
+--- a/packages/core/types.ts	2026-12-29 04:55:36.218103082 +0000
++++ b/packages/core/types.ts	2026-12-29 09:05:06.547141738 +0000
+@@ -41,7 +41,8 @@
+ /** A plain review bookmark on one version; not feedback and not exported. */
+ export interface ReviewMarker { id: string; versionId: string; frame: number; createdAt: string }
+ /** One uploaded music or video file. `prepared` says whether the file plays as uploaded or needed a local copy the browser can play. */
+-export interface ClipMedia { id: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; mimeType: string; durationFrames: number; hasAudio: boolean; channels?: number; width?: number; height?: number; prepared: 'original' | 'converted'; createdAt: string }
++/** A still counts as a very long file, so placing, trimming and splitting it needs no rules of its own. */
++export interface ClipMedia { id: string; kind: 'audio' | 'video' | 'image'; name: string; mediaUrl: string; mimeType: string; durationFrames: number; hasAudio: boolean; channels?: number; width?: number; height?: number; prepared: 'original' | 'converted'; createdAt: string }
+ /** Music or video laid over the timeline as a live layer: previewed without rendering, never part of a version's snapshot.
+  * startFrame belongs to versionId; trimIn and durationFrames count frames of the clip's own media. Levels are 0..1. */
+ export interface TimelineClip { id: string; mediaId: string; versionId: string; startFrame: number; trimIn: number; durationFrames: number; volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region; /** The video opens the version at startFrame and pushes everything behind it back, instead of lying over it. */ insert?: boolean; /** Set while the clip starts over inserted video: frames behind the front of what is inserted at startFrame. */ into?: number; createdAt: string }
+diff -ruN -x node_modules -x dist -x .git -x storage a/tests/clip-region.test.mjs b/tests/clip-region.test.mjs
+--- a/tests/clip-region.test.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/clip-region.test.mjs	2026-12-29 09:46:23.602999740 +0000
+@@ -0,0 +1,21 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { moveRegion, REGION_MIN, resizeRegion } from '../packages/core/clip-region.mjs';
++
++const region = { x: 0.2, y: 0.3, w: 0.4, h: 0.2 }, close = (left, right) => assert.ok(Math.abs(left - right) < 1e-9, `${left} is not ${right}`);
++test('a laid picture stays inside the frame while it is moved', () => {
++  assert.deepEqual(moveRegion(region, -1, 1).region, { ...region, x: 0, y: 0.8 });
++});
++test('its edges stick to the edges and margins of the frame, its middle to the middle', () => {
++  const near = moveRegion(region, 0.105, 0, { reachX: 0.01, reachY: 0.01 }); close(near.region.x, 0.3); assert.equal(near.lines.x, 0.5);
++  const edge = moveRegion(region, -0.165, 0, { reachX: 0.01 }); close(edge.region.x, 0.03); assert.equal(edge.lines.x, 0.03);
++  const side = moveRegion(region, -0.095, 0, { reachX: 0.01 }); close(side.region.x, 0.105); assert.equal(side.lines.x, null);
++});
++test('a corner keeps the shape and the opposite corner in place', () => {
++  const wide = resizeRegion(region, 'se', 0.2, 0); close(wide.w, 0.6); close(wide.h, 0.3); close(wide.x, 0.2); close(wide.y, 0.3);
++  const small = resizeRegion(region, 'nw', 0.2, 0); close(small.w, 0.2); close(small.x + small.w, 0.6); close(small.y + small.h, 0.5);
++});
++test('it never leaves the frame and never gets smaller than the saved minimum', () => {
++  const large = resizeRegion(region, 'se', 5, 5); assert.ok(large.x + large.w <= 1 + 1e-9 && large.y + large.h <= 1 + 1e-9); close(large.w / large.h, 2);
++  const tiny = resizeRegion(region, 'se', -5, -5); assert.ok(tiny.w >= REGION_MIN - 1e-9 && tiny.h >= REGION_MIN - 1e-9); close(tiny.w / tiny.h, 2);
++});
+diff -ruN -x node_modules -x dist -x .git -x storage a/tests/sound-schedule.test.mjs b/tests/sound-schedule.test.mjs
+--- a/tests/sound-schedule.test.mjs	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/sound-schedule.test.mjs	2026-12-29 09:46:23.591377659 +0000
+@@ -0,0 +1,63 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { createTransport, dueSounds, planSound, playsDecoded, soundIsOff, SOUND_MAX_FRAMES } from '../packages/core/sound-schedule.mjs';
++
++const clip = (frameIn, frames = 9, more = {}) => ({ id: `c${frameIn}`, mediaId: 'm', kind: 'audio', mediaFrames: frames, frameIn, frameOut: frameIn + frames, trimIn: 0, volume: 1, fadeIn: 0, fadeOut: 0, ...more });
++/** A video that runs: its place is reported in steps of 10 ms, and the first readings are too far ahead. */
++function run(transport, { from = 0, begins = 100, readings = 200, rate = 1, lag = [0.07, 0.05, 0.03, 0.01] } = {}) {
++  transport.reset(); transport.read(from, begins, rate);
++  for (let index = 0; index < readings; index++) { const passed = (index + 1) / 60; transport.read(from + Math.floor((passed + (lag[index] ?? 0)) * rate * 100) / 100, begins + passed, rate); }
++  return begins - from / rate;
++}
++
++test('the clock settles close to where the video is heard, in spite of its steps', () => {
++  const transport = createTransport(), truth = run(transport);
++  assert.ok(transport.steady);
++  assert.ok(Math.abs(transport.mixerAt(3) - truth - 3) < 0.008);
++});
++test('the first guess after play() is learned from the starts before', () => {
++  const transport = createTransport();
++  for (let start = 0; start < 6; start++) run(transport, { begins: 10 * (start + 1) });
++  transport.reset(); transport.read(0, 100);
++  transport.read(1 / 60 + 0.07, 100 + 1 / 60);
++  assert.ok(transport.known && !transport.steady);
++  assert.ok(Math.abs(transport.mixerAt(0) - 100) < 0.012);
++});
++test('a jump starts the clock again, a single reading that scatters does not', () => {
++  const transport = createTransport(); run(transport);
++  const before = transport.mixerAt(0); transport.read(200 / 60 + 1 / 60 + 0.012, 100 + 201 / 60);
++  assert.ok(Math.abs(transport.mixerAt(0) - before) < 0.001);
++  for (let index = 0; index < 5; index++) transport.read(20 + index / 60, 104 + index / 60);
++  assert.ok(Math.abs(transport.mixerAt(20) - 104) < 0.001);
++});
++test('a sound that is due later starts at its moment, from its first sample', () => {
++  const transport = createTransport(), truth = run(transport), plan = planSound(clip(150), { transport, mixer: 103, from: 0 });
++  assert.equal(plan.offset, 0); assert.ok(Math.abs(plan.when - truth - 5) < 0.008); assert.ok(Math.abs(plan.length - 0.3) < 1e-9);
++});
++test('playback that begins on a sound plays all of it, playback that begins inside goes on from there', () => {
++  const transport = createTransport(), truth = run(transport, { from: 2 });
++  const whole = planSound(clip(60), { transport, mixer: truth + 2.06, from: 2 }), inside = planSound(clip(45, 30), { transport, mixer: truth + 2, from: 2 });
++  assert.equal(whole.offset, 0); assert.equal(whole.when, truth + 2.06);
++  assert.ok(Math.abs(inside.offset - 0.5) < 0.01); assert.equal(planSound(clip(30, 9), { transport, mixer: truth + 2, from: 2 }), null);
++});
++test('fades are the straight lines of the exporter', () => {
++  const transport = createTransport(); run(transport);
++  const { when, levels } = planSound(clip(150, 60, { fadeIn: 15, fadeOut: 30 }), { transport, mixer: 100, from: 0 });
++  assert.deepEqual(levels.map(point => [Math.round((point.at - when) * 30), point.level]), [[0, 0], [15, 1], [30, 1], [60, 0]]);
++});
++test('only sounds that are heard or due soon are handed over, none behind the end of a loop', () => {
++  const clips = [clip(0), clip(30), clip(60), clip(75), clip(300)];
++  assert.deepEqual(dueSounds(clips, { seconds: 1, rate: 1 }).map(item => item.frameIn), [30, 60]);
++  assert.deepEqual(dueSounds(clips, { seconds: 1, rate: 1, until: 2 }).map(item => item.frameIn), [30]);
++  assert.deepEqual(dueSounds(clips, { seconds: 1, rate: 2 }).map(item => item.frameIn), [30, 60, 75]);
++});
++test('a waiting sound follows the clock, one that is heard is left alone unless playback jumped', () => {
++  const transport = createTransport(); run(transport);
++  const due = transport.mixerAt(5) + 0.02;
++  assert.equal(soundIsOff(clip(150), { due, when: due }, transport, 104), true);
++  assert.equal(soundIsOff(clip(150), { due, when: due }, transport, 106), false);
++  assert.equal(soundIsOff(clip(150), { due: due + 0.2, when: due }, transport, 106), true);
++});
++test('long files stay in a media element', () => {
++  assert.equal(playsDecoded(clip(0, 21)), true); assert.equal(playsDecoded(clip(0, 21, { mediaFrames: SOUND_MAX_FRAMES + 1 })), false); assert.equal(playsDecoded(clip(0, 21, { kind: 'video' })), false);
++});

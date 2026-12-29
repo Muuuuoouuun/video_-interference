@@ -1,0 +1,876 @@
+diff --git a/apps/web/src/App.tsx b/apps/web/src/App.tsx
+index 6c72284..c9de39a 100644
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -526,6 +526,16 @@ export function App() {
+       else setError((e as Error).message);
+     } finally { window.clearInterval(poll); importAbort.current = null; setImportProgress(null); setLoadingFile(false); }
+   }
++  // The review copy is made behind the open video. Only its arrival changes anything on screen.
++  const [copyProgress, setCopyProgress] = useState<number | null>(null), making = data?.asset.copy?.status === 'making' ? data.asset.id : null;
++  useEffect(() => {
++    if (!making) return;
++    const timer = window.setInterval(() => void api<{ assetId: string | null; status: 'making' | 'ready' | 'failed'; error?: string; progress: number | null }>('/api/copy').then(value => {
++      if (value.assetId !== making) return;
++      if (value.status === 'making') setCopyProgress(value.progress); else { setCopyProgress(null); setData(current => current && current.asset.id === making ? { ...current, asset: { ...current.asset, copy: { status: value.status, ...(value.error ? { error: value.error } : {}) } } } : current); }
++    }).catch(() => {}), 500);
++    return () => window.clearInterval(timer);
++  }, [making]);
+   const cancelImport = useCallback(() => importAbort.current?.abort(), []);
+   /** A generated result goes through the same path as a file from disk, only when the user asks for it. */
+   async function layGenerated(url: string, name: string) {
+@@ -555,7 +565,7 @@ export function App() {
+   return <div className="app-shell">
+     <header className="app-header">
+       <div className="brand-block"><span className="wordmark">INTERFERENCE</span></div>
+-      <div className="header-title"><span className="project-name" title={`${data.project.name} · ${data.asset.width} × ${data.asset.height} · 30 fps`}>{data.project.name}</span><DraftTabs drafts={drafts} version={version} disabled={busy || loadingFile} onOpen={target => void selectVersion(target)}/><button type="button" className="plan-trigger" onClick={() => setPlanOpen(true)} title="AI에게 피드백을 글로 보내고, 받은 답을 시안으로 엽니다. 답을 복사한 뒤 화면에 바로 붙여넣어도 됩니다."><Sparkles size={14}/>AI 편집안</button></div>
++      <div className="header-title">{making ? <span className="copy-progress" role="status" title="원본으로 바로 재생하고 있습니다. 준비가 끝나면 저절로 바뀝니다.">편집용 영상 준비 {Math.round((copyProgress ?? 0) * 100)}%</span> : null}<span className="project-name" title={`${data.project.name} · ${data.asset.width} × ${data.asset.height} · 30 fps`}>{data.project.name}</span><DraftTabs drafts={drafts} version={version} disabled={busy || loadingFile} onOpen={target => void selectVersion(target)}/><button type="button" className="plan-trigger" onClick={() => setPlanOpen(true)} title="AI에게 피드백을 글로 보내고, 받은 답을 시안으로 엽니다. 답을 복사한 뒤 화면에 바로 붙여넣어도 됩니다."><Sparkles size={14}/>AI 편집안</button></div>
+       <div className="header-actions">
+         <HeaderMenu label="AI 생성" ariaLabel="AI 생성 메뉴" trailing={<ChevronDown size={14}/>}>
+           <button className="quiet" onClick={() => setVertexImageOpen(true)} title="Vertex AI로 이미지를 생성합니다. 실행할 때만 모델을 호출합니다."><ImageIcon size={15}/>이미지 생성</button>
+diff --git a/apps/web/src/components/VersionVideo.tsx b/apps/web/src/components/VersionVideo.tsx
+index f309146..317a683 100644
+--- a/apps/web/src/components/VersionVideo.tsx
++++ b/apps/web/src/components/VersionVideo.tsx
+@@ -1,8 +1,9 @@
+-import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
++import { Fragment, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+ import type { CSSProperties, MouseEvent, Ref } from 'react';
+ import type { Asset, Version } from '../../../../packages/core/types';
+ import { fileTimeline, isShownAt, playbackRuns } from '../../../../packages/core/live-version.mjs';
+-import { createTimelinePlayer, type TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
++import { growInto } from '../growingCopy';
++import { COPY_CLOCK, createTimelinePlayer, originalClock, type FileClock, type PictureTimes, type TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
+ import { mediaAmplifier } from '../mediaAmplifier';
+ import './VersionVideo.css';
+ 
+@@ -31,19 +32,33 @@ const EVENTS: Record<string, keyof Handlers> = {
+   play: 'onPlay', pause: 'onPause', ended: 'onEnded', error: 'onError',
+ };
+ 
++const clocks = new WeakMap<object, FileClock>();
++function clockOf(times: PictureTimes) { let clock = clocks.get(times); if (!clock) clocks.set(times, clock = originalClock(times)); return clock; }
++/** The file to play for a version: until its review copy is there the original itself, or the copy as far as it has got. */
++interface VideoFile { url: string; clock: FileClock; of: string; growing?: { frames: number; sound: boolean } }
++function fileOf(version: Version, asset: Asset, refused: string | null): VideoFile {
++  const waiting = version.mediaUrl === asset.mediaUrl && asset.copy && asset.copy.status !== 'ready';
++  if (!waiting) return { url: version.mediaUrl, clock: COPY_CLOCK, of: version.mediaUrl };
++  if (asset.original && asset.original.url !== refused) return { url: asset.original.url, clock: clockOf(asset.original.times), of: version.mediaUrl };
++  return { url: `growing ${asset.id}`, clock: COPY_CLOCK, of: version.mediaUrl, growing: { frames: asset.durationFrames, sound: asset.hasAudio !== false } };
++}
++
+ /**
+  * The picture and sound of one version. A rendered version is its own file; a draft is the original played through its
+  * edits, with its captions laid over. Both share one player, so going from one step to the next loads nothing.
+  */
+ export function VersionVideo({ version, asset, playerRef, label, frame, muted = false, style, onClick, hiddenEditId, ...handlers }: Props) {
+   const [player] = useState(() => createTimelinePlayer({ amplify: mediaAmplifier }));
+-  const first = useRef<HTMLVideoElement>(null), second = useRef<HTMLVideoElement>(null), layers = useRef<HTMLDivElement>(null);
++  const elements = useRef(new Map<string, HTMLVideoElement | null>()), grown = useRef<(() => void)[]>([]), layers = useRef<HTMLDivElement>(null);
+   const latest = useRef(handlers);
+   latest.current = handlers;
+   // Only cuts need a second element. Once there it stays for this file, because it may be the one on screen.
+   const pairedUrl = useRef('');
+   if (playbackRuns(fileTimeline(version)).length > 1) pairedUrl.current = version.mediaUrl;
+   const paired = pairedUrl.current === version.mediaUrl, graphics = version.graphics;
++  // The review copy takes over from the original without anyone noticing: it waits unseen until it shows the same picture.
++  const [refused, refuse] = useState<string | null>(null), file = fileOf(version, asset, refused), [playing, setPlaying] = useState(file), current = playing.of === file.of ? playing : file, next = current.url === file.url ? null : file;
++  if (current !== playing) setPlaying(current);
+ 
+   useImperativeHandle(playerRef, () => player, [player]);
+   useLayoutEffect(() => {
+@@ -54,7 +69,23 @@ export function VersionVideo({ version, asset, playerRef, label, frame, muted =
+     });
+     return () => { for (const remove of removers) remove(); player.destroy(); };
+   }, [player]);
+-  useLayoutEffect(() => { player.attach(first.current, second.current); }, [player, paired]);
++  // Declared first: the elements of a growing copy get their source before the player looks at them.
++  for (const item of [current, next]) {
++    // eslint-disable-next-line react-hooks/rules-of-hooks
++    useLayoutEffect(() => {
++      if (!item?.growing) return;
++      const { growing } = item, ends = ['0', '1'].map(key => elements.current.get(`${item.url} ${key}`)).filter(element => element && !element.src).map(element => growInto(element!, growing));
++      grown.current.push(...ends);
++    }, [item?.url, paired]);
++  }
++  useLayoutEffect(() => () => { for (const end of grown.current) end(); grown.current = []; }, []);
++  const pair = (url: string) => [elements.current.get(`${url} 0`) ?? null, elements.current.get(`${url} 1`) ?? null] as const;
++  useLayoutEffect(() => { player.attach(...pair(current.url), current.clock); }, [player, paired, current.url]);
++  useLayoutEffect(() => {
++    if (!next) return;
++    const [first, second] = pair(next.url);
++    return first ? player.replace(first, second, next.clock, () => setPlaying(next)) : undefined;
++  }, [player, paired, next?.url]);
+   // A version never changes, so refreshing the app's data must not disturb what is playing.
+   useLayoutEffect(() => { player.load({ timelineMap: fileTimeline(version), durationFrames: version.durationFrames, frame }); }, [player, version.id, version.mediaUrl]);
+   useLayoutEffect(() => { player.muted = muted; }, [player, muted]);
+@@ -67,11 +98,13 @@ export function VersionVideo({ version, asset, playerRef, label, frame, muted =
+     return () => player.watch(null);
+   }, [player, version.id, graphics?.length]);
+ 
+-  const shared = { src: version.mediaUrl, playsInline: true, disablePictureInPicture: true, disableRemotePlayback: true };
++  const shared = { playsInline: true, disablePictureInPicture: true, disableRemotePlayback: true }, keep = (key: string) => (element: HTMLVideoElement | null) => { elements.current.set(key, element); };
+   const press = (event: MouseEvent<HTMLDivElement>) => { const box = event.currentTarget.getBoundingClientRect(); onClick?.({ x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height }); };
+   return <div className="vi-version-video" style={style} onClick={onClick ? press : undefined}>
+-    <video ref={first} {...shared} data-front="true" muted={muted} preload="metadata" poster={version.thumbnailUrl || asset.thumbnailUrl} aria-label={label}/>
+-    {paired ? <video ref={second} {...shared} data-front="false" muted preload="auto" aria-hidden="true"/> : null}
++    {[current, next].map(item => item ? <Fragment key={item.url}>
++      <video key="0" ref={keep(`${item.url} 0`)} {...shared} src={item.growing ? undefined : item.url} onLoadedMetadata={item.url === asset.original?.url ? event => { if (!event.currentTarget.videoWidth) refuse(item.url); } : undefined} onError={item.url === asset.original?.url ? () => refuse(item.url) : undefined} data-front={item === current ? 'true' : 'false'} muted={item === current ? muted : true} preload={item === current ? 'metadata' : 'auto'} poster={item === current ? version.thumbnailUrl || asset.thumbnailUrl || undefined : undefined} aria-label={item === current ? label : undefined} aria-hidden={item === current ? undefined : true}/>
++      {paired ? <video key="1" ref={keep(`${item.url} 1`)} {...shared} src={item.growing ? undefined : item.url} data-front="false" muted preload="auto" aria-hidden="true"/> : null}
++    </Fragment> : null)}
+     {graphics?.length ? <div ref={layers} className="vi-version-graphics" aria-hidden="true">{graphics.map(({ opId, url, x, y, w, h }) =>
+       <img key={opId} src={url} alt="" draggable={false} data-off={opId === hiddenEditId} style={{ left: `${x / asset.width * 100}%`, top: `${y / asset.height * 100}%`, width: `${w / asset.width * 100}%`, height: `${h / asset.height * 100}%` }}/>)}</div> : null}
+   </div>;
+diff --git a/apps/web/src/growingCopy.ts b/apps/web/src/growingCopy.ts
+new file mode 100644
+index 0000000..38fa107
+--- /dev/null
++++ b/apps/web/src/growingCopy.ts
+@@ -0,0 +1,39 @@
++const FPS = 30, FIRST = 60, PART = 150;
++type Range = [number, number];
++const settled = (buffer: SourceBuffer) => buffer.updating ? new Promise<void>(done => buffer.addEventListener('updateend', () => done(), { once: true })) : Promise.resolve();
++
++/**
++ * Shows a file the browser cannot play: the worker makes its review copy in parts and the element plays them while more
++ * arrive. The part under the playhead comes first; a jump to a place that is not there yet continues from that place.
++ */
++export function growInto(video: HTMLVideoElement, { frames, sound }: { frames: number; sound: boolean }) {
++  const media = new MediaSource(), url = URL.createObjectURL(media); let have: Range[] = [], filling: Range | null = null, busy: AbortController | null = null, over = false, pictures: SourceBuffer;
++  const firstMissing = (from: number) => { let at = from; for (const [start, end] of [...have].sort((a, b) => a[0] - b[0])) if (start <= at && at < end) at = end; return at; };
++  async function pour(buffer: SourceBuffer, path: string, signal?: AbortSignal) {
++    const reader = (await fetch(path, { signal })).body!.getReader();
++    for (;;) { const { value, done } = await reader.read(); if (done || over) return; await settled(buffer); buffer.appendBuffer(value as BufferSource); await settled(buffer); }
++  }
++  async function work() {
++    while (!over) {
++      let from = firstMissing(Math.floor(video.currentTime * FPS + 0.01)); if (from >= frames) from = firstMissing(0);
++      if (from >= frames) { if (media.readyState === 'open') media.endOfStream(); return; }
++      const next = have.map(item => item[0]).filter(start => start > from).sort((a, b) => a - b)[0] ?? frames, to = Math.min(from + (have.length ? PART : FIRST), next);
++      busy = new AbortController(); filling = [from, to];
++      try { await settled(pictures); pictures.timestampOffset = from / FPS; await pour(pictures, `/api/copy/pictures?from=${from}&to=${to}`, busy.signal); have.push([from, to]); }
++      catch (error) {
++        if (over || !(error instanceof DOMException && error.name === 'AbortError')) return;
++        await settled(pictures); pictures.abort();
++        have = Array.from({ length: pictures.buffered.length }, (_, index) => [Math.ceil(pictures.buffered.start(index) * FPS - 0.01), Math.floor(pictures.buffered.end(index) * FPS + 0.01)] as Range).filter(([start, end]) => end > start);
++      }
++      filling = null;
++    }
++  }
++  const jump = () => { const here = Math.floor(video.currentTime * FPS + 0.01); if (firstMissing(here) === here && filling && (here < filling[0] || here >= filling[1])) busy?.abort(); };
++  media.addEventListener('sourceopen', () => {
++    pictures = media.addSourceBuffer('video/mp4; codecs="avc1.640028"'); media.duration = frames / FPS;
++    if (sound) { const heard = media.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"'); void pour(heard, '/api/copy/sound').catch(() => {}); }
++    void work();
++  }, { once: true });
++  video.addEventListener('seeking', jump); video.src = url;
++  return () => { over = true; busy?.abort(); video.removeEventListener('seeking', jump); URL.revokeObjectURL(url); };
++}
+diff --git a/apps/worker/canonical-frames.mjs b/apps/worker/canonical-frames.mjs
+index dd063a9..9ea5a73 100644
+--- a/apps/worker/canonical-frames.mjs
++++ b/apps/worker/canonical-frames.mjs
+@@ -20,6 +20,14 @@ export function planCanonicalFrameDecode(frames) {
+   };
+ }
+ 
++/** The same frames read from an original: its pictures are given their canonical numbers first, as the review copy does. */
++export function planOriginalDecode(frames, { first, unit }) {
++  planCanonicalFrameDecode(frames);
++  // Reading starts early enough for a picture that began a little before its frame.
++  const seek = frames[0] > 60 ? ['-seek_timestamp', '1', '-noaccurate_seek', '-ss', (first * unit + frames[0] / 30 - 0.2).toFixed(6)] : [];
++  return { inputArgs: ['-copyts', ...seek], before: `setpts=PTS-(${first}),fps=30,`, select: frames.map(frame => `eq(pts\\,${frame})`).join('+') };
++}
++
+ /**
+  * Splits sorted canonical frames into decode runs. Each run seeks once, so a gap longer than
+  * `gapFrames` costs less as a new seek (about one second of preroll) than as decoded frames.
+@@ -38,13 +46,13 @@ export function planCanonicalFrameRuns(frames, { gapFrames = 120, maxFrames = 40
+  * Extracts exact canonical frames with one bounded seek+decode per run and returns output paths in frame order.
+  * A run that yields the wrong number of images returns null for its frames; callers keep their own error wording.
+  */
+-export async function extractCanonicalFrames({ videoPath, frames, directory, filter = '', extension = 'jpg', outputArgs = [], threads = 1, concurrency = 2, timeout = 120_000, signal }) {
++export async function extractCanonicalFrames({ videoPath, clock, frames, directory, filter = '', extension = 'jpg', outputArgs = [], threads = 1, concurrency = 2, timeout = 120_000, signal }) {
+   const runs = planCanonicalFrameRuns(frames), token = randomUUID().slice(0, 8);
+   const parts = await mapLimit(runs, concurrency, async (selected, runIndex, runSignal) => {
+     // A per-call token keeps earlier output in the same folder from being counted as this run's frames.
+-    const decode = planCanonicalFrameDecode(selected), prefix = `${token}-run${String(runIndex).padStart(4, '0')}-`;
++    const decode = clock ? planOriginalDecode(selected, clock) : planCanonicalFrameDecode(selected), prefix = `${token}-run${String(runIndex).padStart(4, '0')}-`;
+     const threadArgs = threads ? ['-threads', String(threads)] : [];
+-    await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...threadArgs, ...decode.inputArgs, '-i', videoPath, '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', `select=${decode.select}${filter ? `,${filter}` : ''}`, '-fps_mode', 'vfr', '-frames:v', String(selected.length), ...outputArgs, '-start_number', '0', ...threadArgs, join(directory, `${prefix}%06d.${extension}`)], { signal: runSignal, timeout });
++    await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...threadArgs, ...decode.inputArgs, '-i', videoPath, '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', `${decode.before ?? ''}select=${decode.select}${filter ? `,${filter}` : ''}`, '-fps_mode', 'vfr', '-frames:v', String(selected.length), ...outputArgs, '-start_number', '0', ...threadArgs, join(directory, `${prefix}%06d.${extension}`)], { signal: runSignal, timeout });
+     const pattern = new RegExp(`^${prefix}\\d{6}\\.${extension}$`);
+     const produced = (await readdir(directory)).filter(name => pattern.test(name)).sort();
+     return produced.length === selected.length ? produced.map(name => join(directory, name)) : selected.map(() => null);
+diff --git a/apps/worker/engine.mjs b/apps/worker/engine.mjs
+index 7c44a36..4e255c0 100644
+--- a/apps/worker/engine.mjs
++++ b/apps/worker/engine.mjs
+@@ -32,13 +32,27 @@ export function audioOffsetFromInfo(info) {
+   return videoStart === null || audioStart === null ? 0 : audioStart - videoStart;
+ }
+ 
+-const alignedAudio = offset => `asetpts=PTS-STARTPTS+(${offset})/TB,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1:first_pts=0`;
++export const alignedAudio = offset => `asetpts=PTS-STARTPTS+(${offset})/TB,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1:first_pts=0`;
++
++/** Checks an original and tells the size and sound it is reviewed with, before anything is converted. */
++export async function describeSource(sourcePath, { signal } = {}) {
++  const info = await probe(sourcePath, { signal }), video = info.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic), audio = info.streams.find(stream => stream.codec_type === 'audio');
++  if (!video || !video.width || !video.height) throw new Error('재생 가능한 영상 파일이 필요합니다.');
++  const duration = Number(video.duration || info.format.duration);
++  if (!Number.isFinite(duration) || duration <= 0 || duration > 600) throw new Error('첫 초안은 10분 이하 영상만 지원합니다.');
++  if (['smpte2084', 'arib-std-b67'].includes(video.color_transfer)) throw new Error('첫 초안은 SDR 영상을 지원합니다. HDR 영상은 SDR로 변환해서 열어 주세요.');
++  if (video.width > 8192 || video.height > 8192) throw new Error('8K 이하 영상만 지원합니다.');
++  const turned = Math.abs(Number(video.side_data_list?.find(item => item.rotation !== undefined)?.rotation) || 0) % 180 === 90, [w, h] = turned ? [video.height, video.width] : [video.width, video.height];
++  // The review copy is given exactly this size: FFmpeg's own rounding differs for some shapes.
++  const boxW = Math.min(1920, w), boxH = Math.min(1080, h), even = value => Math.floor(value / 2) * 2, width = even(Math.min(boxW, Math.round(boxH * w / h))), height = even(Math.min(boxH, Math.round(boxW * h / w)));
++  return { video, audio, fps: FPS, width, height, hasAudio: Boolean(audio), audioOffsetSeconds: audioOffsetFromInfo(info), originalFps: video.avg_frame_rate || video.r_frame_rate };
++}
+ 
+ /**
+  * Normalizes a source into the 30fps review proxy. With `sceneScoresPath`, the same decode also writes per-frame
+  * scene scores so the version overview never needs a second full decode of this proxy.
+  */
+-export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScoresPath, onProgress, signal } = {}) {
++export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScoresPath, onProgress, signal, frames, size, quiet = false } = {}) {
+   const info = await probe(sourcePath, { signal });
+   const video = info.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+   if (!video || !video.width || !video.height) throw new Error('재생 가능한 영상 파일이 필요합니다.');
+@@ -48,7 +62,7 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
+   if (video.width > 8192 || video.height > 8192) throw new Error('8K 이하 영상만 지원합니다.');
+   const hasAudio = info.streams.some(stream => stream.codec_type === 'audio');
+   const audioOffsetSeconds = audioOffsetFromInfo(info);
+-  const normalize = "setpts=PTS-STARTPTS,fps=30,scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
++  const normalize = `setpts=PTS-STARTPTS,fps=30,${size ? `scale=${size.width}:${size.height}` : "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"},setsar=1` + (frames ? `,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames}` : '');
+   const args = ['-y', '-hide_banner', '-loglevel', 'error', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), '-i', sourcePath, ...(sceneScoresPath ? ['-filter_complex', `[0:v:0]${normalize},split=2[proxy][scenes];[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`, '-map', '[proxy]'] : ['-map', '0:v:0', '-vf', normalize]), '-map', '0:a:0?', '-c:v', 'libx264', '-preset', proxyPreset, '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart'];
+   if (hasAudio) args.push('-af', `${alignedAudio(audioOffsetSeconds)},apad`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-shortest');
+   // Trust the decoder's actual end of video, not the container's reported
+@@ -59,7 +73,7 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
+   args.push('-t', '600', previewPath);
+   // The scene-score output shares the proxy's decode and ceiling so both cover the same frames.
+   if (sceneScoresPath) args.push('-map', '[scored]', '-t', '600', '-f', 'null', '-');
+-  await run(ffmpegPath, args, { onProgress, durationSeconds: duration, signal });
++  await run(ffmpegPath, args, { onProgress, durationSeconds: duration, signal, quiet });
+   const normalized = await probe(previewPath, { signal });
+   const canonical = normalized.streams.find(stream => stream.codec_type === 'video');
+   const durationFrames = Number(canonical.nb_frames) || Math.round(Number(canonical.duration) * FPS);
+diff --git a/apps/worker/filmstrip.mjs b/apps/worker/filmstrip.mjs
+index 74148ad..d1a2017 100644
+--- a/apps/worker/filmstrip.mjs
++++ b/apps/worker/filmstrip.mjs
+@@ -54,8 +54,9 @@ export async function readFilmstripCache(options) {
+ }
+ 
+ /** One row of exact frames. Half a frame early, so rounding cannot skip to the next one. */
+-async function extractRow({ videoPath, frames, path, signal }) {
+-  const inputs = frames.flatMap(frame => ['-threads', '1', '-ss', String(Math.max(0, frame - 0.5) / 30), '-t', '0.1', '-i', videoPath]);
++async function extractRow({ videoPath, clock, frames, path, signal }) {
++  // In an original a picture is found by its own time; which of its neighbours it is does not matter for a thumbnail.
++  const start = clock ? clock.first * clock.unit : 0, inputs = frames.flatMap(frame => ['-threads', '1', '-ss', String(start + Math.max(0, frame - 0.5) / 30), '-t', clock ? '1' : '0.1', '-i', videoPath]);
+   const cells = frames.map((_, index) => `[${index}:v:0]trim=end_frame=1,${CELL_FILTER}[cell${index}]`), row = frames.map((_, index) => `[cell${index}]`).join('');
+   await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', `${cells.join(';')};${row}${frames.length > 1 ? `hstack=inputs=${frames.length}` : 'null'}`, '-frames:v', '1', path], { signal, timeout: 120_000 });
+   try { return (await stat(path)).size > 0; } catch { return false; }
+@@ -63,7 +64,7 @@ async function extractRow({ videoPath, frames, path, signal }) {
+ 
+ /** Every process seeks next to the frames it needs; completed output publishes atomically. */
+ export async function prepareFilmstrip(options) {
+-  const { videoPath, directory, signal } = options;
++  const { videoPath, clock, directory, signal } = options;
+   abort(signal);
+   const info = await identity(options), hit = await cached(info, signal);
+   if (hit) return hit;
+@@ -71,7 +72,7 @@ export async function prepareFilmstrip(options) {
+   const work = await mkdtemp(join(directory, '.filmstrip-')), started = performance.now();
+   try {
+     const rows = Array.from({ length: Math.ceil(info.frames.length / CELLS_PER_RUN) }, (_, index) => ({ frames: info.frames.slice(index * CELLS_PER_RUN, (index + 1) * CELLS_PER_RUN), path: join(work, `row-${index}.png`) }));
+-    const complete = await mapLimit(rows, mediaConcurrency(FILMSTRIP_CONCURRENCY), (row, _, taskSignal) => extractRow({ ...row, videoPath, signal: taskSignal }), signal);
++    const complete = await mapLimit(rows, mediaConcurrency(FILMSTRIP_CONCURRENCY), (row, _, taskSignal) => extractRow({ ...row, videoPath, clock, signal: taskSignal }), signal);
+     abort(signal);
+     if (complete.includes(false)) throw failure('버전 길이와 실제 영상 프레임이 맞지 않아 시간축 썸네일을 만들지 못했습니다.', 409);
+     const imagePath = join(work, 'sprite.png');
+diff --git a/apps/worker/server.mjs b/apps/worker/server.mjs
+index 175bea0..e5b4e4f 100644
+--- a/apps/worker/server.mjs
++++ b/apps/worker/server.mjs
+@@ -1,14 +1,15 @@
+ import http from 'node:http';
+ import { randomUUID } from 'node:crypto';
+ import { createReadStream, createWriteStream } from 'node:fs';
+-import { access, mkdir, copyFile, stat, rm, readFile, writeFile } from 'node:fs/promises';
++import { spawn } from 'node:child_process';
++import { access, mkdir, copyFile, readdir, rename, stat, rm, readFile, writeFile } from 'node:fs/promises';
+ import { pipeline } from 'node:stream/promises';
+ import { Transform } from 'node:stream';
+ import { dirname, join, resolve, extname, basename, relative } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import { openStore } from './store.mjs';
+ import { readJsonBody as bodyJson } from './request-body.mjs';
+-import { ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
++import { alignedAudio, describeSource, ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
+ import { interpret, interpretLocal, interpreterMode } from './interpreter.mjs';
+ import { validateDrawings } from './drawings.mjs';
+ import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
+@@ -17,6 +18,7 @@ import { prepareRequestContextBundle } from './context-bundle.mjs';
+ import { isVisualOp, visualLayerId } from '../../packages/core/layer-snapshot.mjs';
+ import { SOURCE_STRIP_CELLS, prepareFilmstrip, readFilmstripCache } from './filmstrip.mjs';
+ import { scanVideo } from './video-scan.mjs';
++import { playableSource, readPictures } from './source.mjs';
+ import { prepareFeedbackExport, selectFeedbackComments } from './feedback-export.mjs';
+ import { storeSceneCuts } from './overview.mjs';
+ import { preparePremiereExport } from './premiere-export.mjs';
+@@ -27,7 +29,7 @@ import { writeZip } from './zip.mjs';
+ import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia } from './timeline-clips.mjs';
+ import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../packages/core/timeline-clips.mjs';
+ import { createDraftEditor } from './drafts.mjs';
+-import { versionPicture } from './version-picture.mjs';
++import { pictureFile, versionPicture } from './version-picture.mjs';
+ import { findDraft, headId } from '../../packages/core/drafts.mjs';
+ import { CAPTION_LOOKS, CAPTION_SIZE_MAX, CAPTION_SIZE_MIN } from '../../packages/core/caption.mjs';
+ import { planBase, readEditPlan } from '../../packages/core/edit-plan.mjs';
+@@ -121,38 +123,66 @@ async function receiveFile(req, path, maxBytes, onBytes) {
+   catch (error) { await rm(path, { force: true }); throw error; }
+ }
+ 
+-async function importAsset(sourcePath, name, { signal, onProgress } = {}) {
+-  const assetId = uid('asset'), versionId = uid('version');
+-  const previewId = `${assetId}_preview`, thumbId = `${assetId}_thumb`;
+-  const previewPath = join(storageRoot, 'media', `${previewId}.mp4`), thumbPath = join(storageRoot, 'media', `${thumbId}.jpg`);
+-  const scoresPath = join(storageRoot, 'jobs', `${previewId}.scene-scores.txt`);
+-  let info, published = false;
+-  try {
+-    // The normalization decode also measures scene cuts, so the first export needs no extra full decode.
+-    info = await ingest(sourcePath, previewPath, thumbPath, { sceneScoresPath: scoresPath, onProgress, signal });
+-    try { await storeSceneCuts({ videoPath: previewPath, durationFrames: info.durationFrames, scores: await readFile(scoresPath, 'utf8'), directory: overviewRoot, source: 'import-normalization' }); }
+-    catch (error) { if (signal?.aborted) throw error; process.stderr.write(`장면 전환 미리 계산을 건너뜁니다. 내보낼 때 다시 계산합니다: ${error.message}\n`); }
+-    if (shuttingDown) throw fail('앱을 종료하는 중입니다.', 503);
+-    signal?.throwIfAborted();
+-    if (data.state) {
+-      const archiveRoot = join(storageRoot, 'archives'); await mkdir(archiveRoot, { recursive: true });
+-      await writeFile(join(archiveRoot, `${data.state.project.id}-${Date.now()}.json`), JSON.stringify({ state: data.state, files: data.files, snapshots: data.snapshots }, null, 2));
+-    }
+-    if (shuttingDown) throw fail('앱을 종료하는 중입니다.', 503);
+-    signal?.throwIfAborted();
+-    const asset = { id: assetId, name, ...info, mediaUrl: `/media/${previewId}`, thumbnailUrl: `/media/${thumbId}` };
+-    const timelineMap = [{ sourceIn: 0, sourceOut: info.durationFrames, outputIn: 0, outputOut: info.durationFrames, speed: 1, volume: 1 }];
+-    const version = { id: versionId, assetId, number: 1, parentVersionId: null, durationFrames: info.durationFrames, mediaUrl: asset.mediaUrl, thumbnailUrl: asset.thumbnailUrl, opIds: [], appliedOpIds: [], timelineMap, createdAt: now(), status: 'ready', label: '원본' };
+-    data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], drafts: [], clipMedia: [], clips: [], clipRender: null };
+-    data.files[assetId] = { sourcePath, previewPath, path: sourcePath, mimeType: 'application/octet-stream', name };
+-    data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${data.state.project.name}.mp4` };
+-    data.files[thumbId] = { path: thumbPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
+-    data.snapshots[versionId] = [];
+-    save(); published = true; return { asset, version };
+-  } finally {
+-    await rm(scoresPath, { force: true });
+-    if (!published) await Promise.all([rm(previewPath, { force: true }), rm(thumbPath, { force: true })]);
++/** The review copy that is being made behind the open project; null when none is. */
++let copying = null;
++async function stopCopy() { const task = copying; if (!task) return; task.controller.abort(); await task.done; }
++
++/** Opens the original at once. Its review copy has the length told here, so nothing moves when it takes over. */
++async function importAsset(sourcePath, name, { signal } = {}) {
++  const assetId = uid('asset'), versionId = uid('version'), previewId = `${assetId}_preview`, thumbId = `${assetId}_thumb`;
++  const started = performance.now(), [info, pictures] = await Promise.all([describeSource(sourcePath, { signal }), readPictures(sourcePath, { signal })]);
++  if (shuttingDown) throw fail('앱을 종료하는 중입니다.', 503);
++  signal?.throwIfAborted();
++  await stopCopy();
++  if (data.state) {
++    const archiveRoot = join(storageRoot, 'archives'); await mkdir(archiveRoot, { recursive: true });
++    await writeFile(join(archiveRoot, `${data.state.project.id}-${Date.now()}.json`), JSON.stringify({ state: data.state, files: data.files, snapshots: data.snapshots }, null, 2));
+   }
++  signal?.throwIfAborted();
++  const { video, audio, ...shape } = info, { durationFrames, clock } = pictures, playable = playableSource({ video, audio, pictures, extension: extname(sourcePath).slice(1) });
++  const asset = { id: assetId, name, durationFrames, ...shape, mediaUrl: `/media/${previewId}`, thumbnailUrl: '', ...(playable ? { original: { url: `/media/${assetId}`, ...playable } } : {}), copy: { status: 'making' } };
++  const timelineMap = [{ sourceIn: 0, sourceOut: durationFrames, outputIn: 0, outputOut: durationFrames, speed: 1, volume: 1 }];
++  const version = { id: versionId, assetId, number: 1, parentVersionId: null, durationFrames, mediaUrl: asset.mediaUrl, thumbnailUrl: '', opIds: [], appliedOpIds: [], timelineMap, createdAt: now(), status: 'ready', label: '원본' };
++  data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], drafts: [], clipMedia: [], clips: [], clipRender: null };
++  data.files[assetId] = { sourcePath, path: sourcePath, clock, mimeType: playable?.type ?? 'application/octet-stream', name };
++  data.snapshots[versionId] = [];
++  save(); makeCopy(); process.stdout.write(`Opened in ${Math.round(performance.now() - started)} ms\n`);
++  return { asset, version };
++}
++
++/** A stretch of the review copy, or its whole sound, sent while it is being made. For files the browser cannot play. */
++function streamPart(res, path, query) {
++  const { asset } = data.state, { sourcePath, clock: { first, unit } } = data.files[asset.id], from = Number(query.get('from')), to = Number(query.get('to'));
++  if (path === '/api/copy/pictures' && !(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && to <= asset.durationFrames)) throw fail('구간이 영상 범위를 벗어났습니다.');
++  const seek = from > 60 ? ['-seek_timestamp', '1', '-noaccurate_seek', '-ss', (first * unit + from / 30 - 0.2).toFixed(6)] : [];
++  const args = path === '/api/copy/sound' ? ['-i', sourcePath, '-vn', '-map', '0:a:0', '-af', `${alignedAudio(asset.audioOffsetSeconds)},apad`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-t', String(asset.durationFrames / 30), '-movflags', '+empty_moov+default_base_moof+frag_keyframe', '-frag_duration', '500000']
++    : ['-copyts', ...seek, '-i', sourcePath, '-an', '-map', '0:v:0', '-vf', `setpts=PTS-(${first}),fps=30,trim=start_pts=${from}:end_pts=${to},scale=${asset.width}:${asset.height},setsar=1,setpts=PTS-${from}${to === asset.durationFrames ? `,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${to - from}` : ''}`,
++      '-c:v', 'libx264', '-preset', 'superfast', '-crf', '20', '-g', '15', '-profile:v', 'high', '-level', '4.0', '-pix_fmt', 'yuv420p', '-movflags', '+empty_moov+default_base_moof+frag_keyframe+negative_cts_offsets'];
++  const child = spawn(ffmpegPath, ['-hide_banner', '-loglevel', 'error', ...args, '-flush_packets', '1', '-f', 'mp4', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
++  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Cache-Control': 'no-store' }); child.stdout.pipe(res); res.on('close', () => { if (child.exitCode === null) child.kill('SIGKILL'); });
++}
++
++/** Makes the review copy behind everything else. A restart begins it again; opening another video ends it. */
++function makeCopy() {
++  const workspace = data.state, { asset } = workspace, previewId = asset.mediaUrl.split('/').at(-1), thumbId = `${asset.id}_thumb`;
++  const previewPath = join(storageRoot, 'media', `${previewId}.mp4`), partial = join(storageRoot, 'media', `${previewId}.${randomUUID()}.part.mp4`), thumbPath = join(storageRoot, 'media', `${thumbId}.jpg`), scoresPath = join(storageRoot, 'jobs', `${previewId}.scene-scores.txt`);
++  const controller = new AbortController(), task = { controller, progress: 0, assetId: asset.id };
++  task.done = (async () => {
++    try {
++      // Only for trials: leaves time to look at the original before its copy is there.
++      if (process.env.VI_COPY_WAIT_MS) { await new Promise(resolve => setTimeout(resolve, Number(process.env.VI_COPY_WAIT_MS))); controller.signal.throwIfAborted(); }
++      // An encoder that outlived a killed worker may still write; its file is not ours any more.
++      for (const name of await readdir(join(storageRoot, 'media'))) if (name.startsWith(`${previewId}.`) && name.endsWith('.part.mp4')) await rm(join(storageRoot, 'media', name), { force: true });
++      await ingest(data.files[asset.id].sourcePath, partial, thumbPath, { frames: asset.durationFrames, size: asset, quiet: true, sceneScoresPath: scoresPath, signal: controller.signal, onProgress: share => { task.progress = share; } });
++      await rename(partial, previewPath);
++      await storeSceneCuts({ videoPath: previewPath, durationFrames: asset.durationFrames, scores: await readFile(scoresPath, 'utf8'), directory: overviewRoot, source: 'import-normalization' }).catch(() => {});
++      data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${workspace.project.name}.mp4` };
++      data.files[thumbId] = { path: thumbPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
++      asset.copy = { status: 'ready' }; save();
++    } catch (error) { if (!controller.signal.aborted && !shuttingDown) { asset.copy = { status: 'failed', error: error.message }; save(); } }
++    finally { if (copying === task) copying = null; await Promise.all([rm(scoresPath, { force: true }), rm(partial, { force: true })]); }
++  })();
++  copying = task;
+ }
+ 
+ function createComment(input) {
+@@ -301,9 +331,9 @@ function createClipRender(input, workspace) {
+   const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
+   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
+   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
+-  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
++  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind === 'video') || !data.files[version.mediaUrl.split('/').at(-1)] ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
+-  const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
++  const versionPath = data.files[version.mediaUrl.split('/').at(-1)]?.path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
+   if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
+   workspace.clipRender = record; save();
+   const task = (async () => {
+@@ -579,9 +609,9 @@ async function sourceScan() {
+ }
+ 
+ async function filmstrip(workspace, { id: versionId, mediaUrl, durationFrames, cells }) {
+-  const videoPath = data.files[mediaUrl.split('/').at(-1)]?.path;
++  const { path: videoPath, clock } = pictureFile(data.files, mediaUrl);
+   if (!videoPath) throw fail('이 버전의 영상 파일을 찾지 못했습니다.', 404);
+-  const options = { versionId, videoPath, durationFrames, cells, directory: join(storageRoot, 'filmstrips') };
++  const options = { versionId, videoPath, clock, durationFrames, cells, directory: join(storageRoot, 'filmstrips') };
+   const publish = result => {
+     assertWorkspace(workspace);
+     const id = `filmstrip_${result.cacheKey}`;
+@@ -714,6 +744,8 @@ async function handleRequest(req, res) {
+     if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true, fps: 30, interpreter: interpreterMode() });
+     // What an open app looks at to notice a draft that a tool added.
+     if (req.method === 'GET' && path === '/api/pulse') return json(res, 200, { project: data.state?.project.id ?? null, drafts: data.state?.drafts?.length ?? 0 });
++    if (req.method === 'GET' && (path === '/api/copy/pictures' || path === '/api/copy/sound')) { requireProject(); return streamPart(res, path, url.searchParams); }
++    if (req.method === 'GET' && path === '/api/copy') return json(res, 200, { assetId: data.state?.asset.id ?? null, ...(data.state?.asset.copy ?? { status: 'ready' }), progress: copying?.progress ?? null });
+     if (req.method === 'GET' && path === '/api/import-status') return json(res, 200, importStatus ? { active: true, ...importStatus } : { active: false });
+     if (req.method === 'GET' && path === '/api/vertex-image/jobs') return json(res, 200, await vertexImageJobs.list());
+     if (req.method === 'POST' && path === '/api/vertex-image/jobs') {
+@@ -1000,4 +1032,4 @@ if (!data.state) {
+   try { await startup; } finally { initializationTasks.delete(startup); }
+ }
+ 
+-if (!shuttingDown) server.listen(port, '127.0.0.1', () => { process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`); void warmGraphics().catch(() => {}); });
++if (!shuttingDown) server.listen(port, '127.0.0.1', () => { process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`); if (data.state?.asset.copy?.status === 'making') makeCopy(); void warmGraphics().catch(() => {}); });
+diff --git a/apps/worker/source.mjs b/apps/worker/source.mjs
+new file mode 100644
+index 0000000..1e41af8
+--- /dev/null
++++ b/apps/worker/source.mjs
+@@ -0,0 +1,48 @@
++import { ffprobePath, run } from './media-process.mjs';
++
++const FPS = 30;
++/** Half away from zero on whole numbers, exactly as FFmpeg's `fps` filter rounds a time. */
++function nearest(value, numerator, denominator) {
++  const top = BigInt(value) * BigInt(numerator) * 2n, half = BigInt(denominator);
++  return Number(top >= 0n ? (top + half) / (2n * half) : -((-top + half) / (2n * half)));
++}
++
++/**
++ * What the pictures of an original say before anything is converted: exactly how many canonical pictures its review
++ * copy will have, where its first picture stands, and whether a browser can be sent to any place in it. Reads the
++ * packet list only; nothing is decoded.
++ */
++export async function readPictures(path, { signal } = {}) {
++  const packets = []; let rest = '';
++  const take = line => { const [pts, duration, flags] = line.split(','); if (flags !== undefined && Number.isFinite(Number(pts)) && pts !== '') packets.push({ pts: Number(pts), duration: Number(duration) || 0, key: flags.includes('K'), hidden: flags.includes('D') }); };
++  const [head] = await Promise.all([
++    run(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=time_base:format=start_time,format_name', '-of', 'json', path], { signal, timeout: 60_000 }).then(JSON.parse),
++    run(ffprobePath, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts,duration,flags', '-of', 'csv=p=0', path], { signal, timeout: 60_000, onOutput: chunk => { const lines = (rest + chunk).split('\n'); rest = lines.pop(); lines.forEach(take); } }),
++  ]);
++  if (rest) take(rest);
++  const [numerator, denominator] = String(head.streams?.[0]?.time_base).split('/').map(Number), shown = packets.filter(item => !item.hidden);
++  if (!shown.length || !numerator || !denominator) throw new Error('재생 가능한 영상 파일이 필요합니다.');
++  const unit = numerator / denominator, order = [...shown].sort((left, right) => left.pts - right.pts), first = order[0].pts, last = order.at(-1);
++  // A picture that stays longer than its own packet says makes browsers skip ahead to the next one after a seek.
++  const holds = order.filter((item, index) => index + 1 < order.length && (order[index + 1].pts - item.pts - item.duration) * unit > 0.002).length;
++  let keyAt = null, run_ = 0, longest = 0, open = false;
++  for (const item of packets) { if (item.key) { keyAt = item.pts; run_ = 0; } else if (keyAt !== null && item.pts < keyAt && !item.hidden && keyAt !== packets[0].pts) open = true; longest = Math.max(longest, ++run_); }
++  const steps = order.slice(1).map((item, index) => item.pts - order[index].pts), even = steps.every(step => step === steps[0]);
++  return {
++    durationFrames: Math.max(1, nearest(last.pts + last.duration - first, numerator * FPS, denominator)),
++    clock: { first, unit }, firstSeconds: first * unit, startSeconds: Number(head.format?.start_time) || 0, container: head.format?.format_name ?? '', holds, open, longestRun: longest, pictures: order.length,
++    times: { first, unit, ...(even ? { step: steps[0] ?? 0 } : { steps }), count: order.length },
++  };
++}
++
++const TYPES = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/mp4', webm: 'video/webm', mkv: 'video/x-matroska' };
++/** Whether it is worth asking the browser to play an original as it is. Whether it can, only the browser knows. */
++export function playableSource({ video, audio, pictures, extension }) {
++  const type = TYPES[extension];
++  if (!type || !['h264', 'hevc', 'vp8', 'vp9', 'av1', 'prores'].includes(video.codec_name)) return null;
++  // Inside a run of pictures that needs the one after its key picture, Chromium's search ends in a fatal error.
++  // Browsers keep a late start in their own time and then cannot be sent to the last pictures.
++  if (pictures.firstSeconds < 0 || pictures.startSeconds > 0.001) return null;
++  if (pictures.open) return null;
++  return { type, times: { ...pictures.times, frames: pictures.durationFrames }, sound: !audio || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(audio.codec_name) || /^pcm_/.test(audio.codec_name) };
++}
+diff --git a/apps/worker/version-picture.mjs b/apps/worker/version-picture.mjs
+index 2236cdd..2aec5aa 100644
+--- a/apps/worker/version-picture.mjs
++++ b/apps/worker/version-picture.mjs
+@@ -7,17 +7,24 @@ import { mapLimit } from './parallel.mjs';
+ import { escapeFilterPath } from './scene-scores.mjs';
+ 
+ const fileId = url => url.split('/').at(-1);
++/** The file behind a review copy's address; the original with its clock while the copy is still being made. */
++export function pictureFile(files, url) {
++  const id = fileId(url), copy = files[id];
++  if (copy?.path) return { path: copy.path };
++  const original = files[id.replace(/_preview$/, '')];
++  return original?.clock ? { path: original.sourcePath, clock: original.clock } : {};
++}
+ /** Every file a version's pictures are read from. */
+-export const versionFileIds = version => [fileId(version.mediaUrl), ...(version.graphics ?? []).map(graphic => graphic.id)];
++export const versionFileIds = version => [fileId(version.mediaUrl), fileId(version.mediaUrl).replace(/_preview$/, ''), ...(version.graphics ?? []).map(graphic => graphic.id)];
+ 
+ /**
+  * Where a version's pictures come from: its own MP4, or for a live version the review copy of the original, read
+  * through its edits with its captions laid over. Both give the frames the exported MP4 has.
+  */
+ export function versionPicture(version, files) {
+-  const path = files[fileId(version.mediaUrl)]?.path;
+-  if (!version.live) return { path };
+-  return { path, timelineMap: version.timelineMap, graphics: (version.graphics ?? []).map(({ id, x, y, ranges }) => ({ path: files[id]?.path, x, y, ranges })) };
++  const { path, clock } = pictureFile(files, version.mediaUrl);
++  if (!version.live) return { path, clock };
++  return { path, clock, timelineMap: version.timelineMap, graphics: (version.graphics ?? []).map(({ id, x, y, ranges }) => ({ path: files[id]?.path, x, y, ranges })) };
+ }
+ /** The part of a cache key a live version adds: other edits show other pictures of the same file. */
+ export const pictureKey = picture => picture.timelineMap ? { timeline: picture.timelineMap, graphics: picture.graphics.map(({ path, ...place }) => ({ image: basename(path ?? ''), ...place })) } : null;
+@@ -30,7 +37,7 @@ function overlayFilter(graphics) {
+ 
+ /** Same result as `extractCanonicalFrames`, for the frames of any version: one image file per frame, in frame order. */
+ export async function extractVersionFrames({ picture, frames, filter = '', directory, signal, ...options }) {
+-  if (!picture.timelineMap) return extractCanonicalFrames({ videoPath: picture.path, frames, filter, directory, signal, ...options });
++  if (!picture.timelineMap) return extractCanonicalFrames({ videoPath: picture.path, clock: picture.clock, frames, filter, directory, signal, ...options });
+   if (picture.graphics.some(graphic => !graphic.path)) throw Object.assign(new Error('시안의 자막 그림을 찾지 못했습니다. 자막을 다시 저장해 주세요.'), { status: 409 });
+   const groups = new Map(), plan = frames.map(frame => {
+     const source = shownSourceFrame(picture.timelineMap, frame), shown = picture.graphics.filter(graphic => isShownAt(graphic.ranges, frame)), key = shown.map(graphic => picture.graphics.indexOf(graphic)).join();
+@@ -43,7 +50,7 @@ export async function extractVersionFrames({ picture, frames, filter = '', direc
+   await mapLimit([...groups.values()], 2, async (group, _, taskSignal) => {
+     const sources = [...group.sources].sort((left, right) => left - right);
+     await mkdir(group.directory, { recursive: true });
+-    const result = await extractCanonicalFrames({ videoPath: picture.path, frames: sources, filter: [overlayFilter(group.shown), filter].filter(Boolean).join(','), directory: group.directory, signal: taskSignal, ...options });
++    const result = await extractCanonicalFrames({ videoPath: picture.path, clock: picture.clock, frames: sources, filter: [overlayFilter(group.shown), filter].filter(Boolean).join(','), directory: group.directory, signal: taskSignal, ...options });
+     runs += result.runs; sources.forEach((source, index) => group.paths.set(source, result.paths[index]));
+   }, signal);
+   // In slow motion several frames show one picture. Callers move the files they get, so each frame has its own.
+diff --git a/apps/worker/video-scan.mjs b/apps/worker/video-scan.mjs
+index 97bf705..fc56d5c 100644
+--- a/apps/worker/video-scan.mjs
++++ b/apps/worker/video-scan.mjs
+@@ -2,18 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
+ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+ import { join, resolve } from 'node:path';
+ import { SILENT } from '../../packages/core/silence.mjs';
+-import { ffmpegPath, run } from './engine.mjs';
++import { alignedAudio, ffmpegPath, run } from './engine.mjs';
++import { pictureFile } from './version-picture.mjs';
+ import { storedSceneCuts } from './overview.mjs';
+ 
+ /** 16 kHz keeps the hiss at the end of words, which a lower rate would take for silence. */
+ const RATE = 16_000, FPS = 30, METHOD = 'rms-highpass-100hz-16khz-v1';
+ 
+ /** Decodes the sound once and keeps one loudness per frame, in whole decibels below full scale. */
+-export async function measureSoundLevels(videoPath, durationFrames, { signal } = {}) {
++export async function measureSoundLevels(videoPath, durationFrames, { signal, offset } = {}) {
+   const levels = new Array(durationFrames).fill(SILENT), edge = frame => Math.round(frame * RATE / FPS);
+   let frame = 0, sample = 0, sum = 0, spare = null;
+   const close = () => { if (frame < durationFrames) levels[frame] = Math.max(SILENT, Math.round(10 * Math.log10(sum / (edge(frame + 1) - edge(frame)) || 1e-12))); frame++; sum = 0; };
+-  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-i', videoPath, '-map', '0:a:0', '-af', 'highpass=f=100', '-ac', '1', '-ar', String(RATE), '-t', String(durationFrames / FPS), '-f', 's16le', '-'], {
++  await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-i', videoPath, '-map', '0:a:0', '-af', `${offset === undefined ? '' : `${alignedAudio(offset)},aformat=sample_rates=48000:channel_layouts=stereo,`}highpass=f=100`, '-ac', '1', '-ar', String(RATE), '-t', String(durationFrames / FPS), '-f', 's16le', '-'], {
+     signal, timeout: 120_000, onOutput: chunk => {
+       // A chunk can end in the middle of a sample.
+       const bytes = spare ? Buffer.concat([spare, chunk]) : chunk, whole = bytes.length - bytes.length % 2;
+@@ -26,10 +27,10 @@ export async function measureSoundLevels(videoPath, durationFrames, { signal } =
+ }
+ 
+ /** Levels of one unchanged file are measured once and kept beside the project; a reader that may not write there says so with `keep`. */
+-export async function soundLevels({ videoPath, durationFrames, directory, signal, keep = true }) {
++export async function soundLevels({ videoPath, offset, durationFrames, directory, signal, keep = true }) {
+   const source = await stat(videoPath), key = createHash('sha256').update(JSON.stringify({ method: METHOD, durationFrames, path: resolve(videoPath), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs })).digest('hex'), path = join(directory, `${key}.json`);
+   try { const levels = JSON.parse(await readFile(path, 'utf8')); if (Array.isArray(levels) && levels.length === durationFrames) return levels; } catch { /* Not measured yet. */ }
+-  const levels = await measureSoundLevels(videoPath, durationFrames, { signal }), partial = `${path}.${randomUUID()}`;
++  const levels = await measureSoundLevels(videoPath, durationFrames, { signal, offset }), partial = `${path}.${randomUUID()}`;
+   if (!keep) return levels;
+   await mkdir(directory, { recursive: true });
+   try { await writeFile(partial, JSON.stringify(levels)); await rename(partial, path); } finally { await rm(partial, { force: true }); }
+@@ -38,8 +39,8 @@ export async function soundLevels({ videoPath, durationFrames, directory, signal
+ 
+ /** What can be told about the original by measuring it here: how loud each frame is, and where the picture changes. */
+ export async function scanVideo({ data, storage, keep }) {
+-  const { asset } = data.state, { durationFrames } = asset, videoPath = data.files[asset.mediaUrl.split('/').at(-1)]?.path;
++  const { asset } = data.state, { durationFrames } = asset, { path: videoPath, clock } = pictureFile(data.files, asset.mediaUrl);
+   if (!videoPath) throw Object.assign(new Error('이 영상의 파일을 찾지 못했습니다.'), { status: 404 });
+-  const [levels, cuts] = await Promise.all([asset.hasAudio ? soundLevels({ videoPath, durationFrames, directory: join(storage, 'sound'), keep }) : null, storedSceneCuts({ videoPath, durationFrames, directory: join(storage, 'overviews') })]);
++  const [levels, cuts] = await Promise.all([asset.hasAudio ? soundLevels({ videoPath, offset: clock ? asset.audioOffsetSeconds : undefined, durationFrames, directory: join(storage, 'sound'), keep }) : null, storedSceneCuts({ videoPath, durationFrames, directory: join(storage, 'overviews') })]);
+   return { assetId: asset.id, durationFrames, fps: 30, levels, cuts };
+ }
+diff --git a/packages/core/timeline-player.d.mts b/packages/core/timeline-player.d.mts
+index 7974617..94b1f2c 100644
+--- a/packages/core/timeline-player.d.mts
++++ b/packages/core/timeline-player.d.mts
+@@ -10,8 +10,13 @@ export interface TimelineMedia {
+   addEventListener(type: string, listener: (event: Event) => void): void;
+   removeEventListener(type: string, listener: (event: Event) => void): void;
+ }
++export interface FileClock { begins(frame: number): number; shows(frame: number): number; frame(seconds: number): number; extra: boolean }
++export interface PictureTimes { first: number; unit: number; step?: number; steps?: number[] | null; count: number; frames: number }
++export const COPY_CLOCK: FileClock;
++export function originalClock(times: PictureTimes): FileClock;
+ export interface TimelinePlayer extends TimelineMedia {
+-  attach(first: HTMLVideoElement | null, second?: HTMLVideoElement | null): void;
++  attach(first: HTMLVideoElement | null, second?: HTMLVideoElement | null, clock?: FileClock): void;
++  replace(first: HTMLVideoElement, second: HTMLVideoElement | null, clock: FileClock, done: () => void): () => void;
+   load(input: { timelineMap: TimelineSegment[]; durationFrames: number; frame?: number }): void;
+   destroy(): void;
+   watch(callback: ((frame: number) => void) | null): void;
+diff --git a/packages/core/timeline-player.mjs b/packages/core/timeline-player.mjs
+index adaaff1..960bc77 100644
+--- a/packages/core/timeline-player.mjs
++++ b/packages/core/timeline-player.mjs
+@@ -25,6 +25,39 @@ const MIN_RATE = 0.0625, MAX_RATE = 16;
+ const HAVE_METADATA = 1, HAVE_CURRENT_DATA = 2;
+ const FORWARDED = ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'playing', 'waiting', 'timeupdate', 'seeked', 'play', 'pause', 'ended', 'error'];
+ 
++/**
++ * How an element's time follows the frames of the original. `begins` is when a frame's picture comes up, `shows` a
++ * moment that is sure to show it after a seek, `frame` the frame on screen at a time. Every picture of a review copy
++ * starts exactly on its frame.
++ */
++export const COPY_CLOCK = { begins: frame => frame / FPS, shows: frame => frame / FPS + INSIDE_FRAME, frame: seconds => seconds * FPS, extra: false };
++/**
++ * The same for the original itself, from the times of its pictures. A frame of the review copy is the newest picture
++ * whose time rounds to that frame or an earlier one: this is how FFmpeg's `fps` filter chose it.
++ * Sought right behind its beginning, a picture is found by every browser, also when it stays for seconds.
++ */
++export function originalClock({ first, unit, step = 0, steps = null, count, frames }) {
++  const begins = new Float64Array(frames + 1), order = new Int32Array(frames + 1).fill(-1);
++  let ticks = 0, extra = false;
++  for (let index = 0; index < count; index++) {
++    const frame = Math.floor(ticks * unit * FPS + 0.5 + 1e-7);
++    if (frame < frames) { if (order[frame] >= 0) extra = true; order[frame] = index; begins[frame] = (first + ticks) * unit; }
++    ticks += steps ? steps[index] ?? 0 : step;
++  }
++  for (let frame = 1; frame < frames; frame++) if (order[frame] < 0) { order[frame] = order[frame - 1]; begins[frame] = begins[frame - 1]; }
++  begins[frames] = Math.max(begins[frames - 1] + 0.001, first * unit + frames / FPS);
++  const find = seconds => { let low = 0, high = frames - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (begins[middle] <= seconds + 1e-6) low = middle; else high = middle - 1; } return low; };
++  /** First and last frame with the same picture; a picture that stays for longer has several. */
++  const span = frame => { let from = frame, to = frame; while (from > 0 && begins[from - 1] === begins[frame]) from--; while (to < frames - 1 && begins[to + 1] === begins[frame]) to++; return [from, to]; };
++  return {
++    begins: frame => { if (frame >= frames) return begins[frames]; const [from, to] = span(frame); return begins[from] + (begins[to + 1] - begins[from]) * (frame - from) / (to - from + 1); },
++    shows: frame => begins[clamp(Math.floor(frame + 1e-6), 0, frames - 1)] + 0.0005,
++    frame: seconds => { const [from, to] = span(find(seconds)); return from + clamp((seconds - begins[from]) / (begins[to + 1] - begins[from]), 0, 0.9999) * (to - from + 1); },
++    /** It has more pictures than the review copy, so it can pause on one the copy does not have. */
++    extra,
++  };
++}
++
+ const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+ const browser = () => ({
+   requestFrame: callback => requestAnimationFrame(callback), cancelFrame: id => cancelAnimationFrame(id),
+@@ -45,7 +78,9 @@ const browser = () => ({
+ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+   const { requestFrame, cancelFrame, setTimer, clearTimer, now } = { ...browser(), ...environment };
+   const events = new EventTarget(), detach = [null, null], blessed = new WeakSet();
+-  let elements = [null, null], front = 0;
++  let elements = [null, null], front = 0, clock = COPY_CLOCK;
++  /** Elements with the same pictures from another file, waiting to take over once nothing moves. */
++  let successor = null;
+   let timeline = [], runs = [], durationFrames = 1;
+   let run = 0, playing = false, ended = false, seeking = false, waiting = false;
+   /** Version seconds while nothing moves; while playing, the element on screen is the clock. */
+@@ -74,19 +109,24 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+   }
+   const setMuted = (element, value) => { if (element.muted !== value) element.muted = value; };
+ 
++  /** Frames of the original an element stands at, and the seconds that show a frame there. */
++  const sourceOf = element => clock.frame(element.currentTime);
++  const secondsOf = source => clock.begins(source);
++  const stillAt = (source, of = clock) => of.shows(source);
++
+   const segmentHere = () => {
+-    const source = screen().currentTime * FPS, { segments } = runs[run];
++    const source = sourceOf(screen()), { segments } = runs[run];
+     return segments.findLast(segment => source >= segment.sourceIn - 0.02) ?? segments[0];
+   };
+-  const position = () => outputPosition(segmentHere(), screen().currentTime * FPS) / FPS;
++  const position = () => outputPosition(segmentHere(), sourceOf(screen())) / FPS;
+   const current = () => !playing || seeking || waiting || !screen() ? held : position();
+   /** A scene that runs to the end of the file ends by itself, with its last picture on screen. */
+-  const reachesFileEnd = () => Math.abs((screen().duration || 0) * FPS - runs[run].sourceOut) < 1;
++  const reachesFileEnd = () => Math.abs((screen().duration || 0) - secondsOf(runs[run].sourceOut)) * FPS < 1;
+   const frameAt = seconds => clamp(Math.floor(seconds * FPS + 0.001), 0, durationFrames - 1);
+   /** Seconds of watching left until the scene on screen ends. */
+   function left() {
+-    const source = screen().currentTime * FPS;
+-    return runs[run].segments.reduce((sum, segment) => segment.sourceOut <= source ? sum : sum + (segment.sourceOut - Math.max(source, segment.sourceIn)) / segment.speed, 0) / FPS / rate;
++    const time = screen().currentTime;
++    return runs[run].segments.reduce((sum, segment) => { const end = secondsOf(segment.sourceOut); return end <= time ? sum : sum + (end - Math.max(time, secondsOf(segment.sourceIn))) / segment.speed; }, 0) / rate;
+   }
+ 
+   /** How long before its end the scene on screen is left at its present pace. */
+@@ -114,7 +154,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+     setMuted(element, true); element.dataset.front = playing && next ? 'next' : 'false';
+     ready = { ...ready, run: -1, rolling: false };
+     if (!next || element.readyState < HAVE_METADATA) return;
+-    const pace = next.segments[0].speed * rate, start = next.sourceIn / FPS;
++    const pace = next.segments[0].speed * rate, start = secondsOf(next.sourceIn);
+     // Close to the cut there is less time to get going, so it waits closer to its first frame.
+     const time = clamp(left() - early() - startSeconds - (playing ? seekSeconds : 0), 0, PREROLL), at = Math.max(0, start - time * pace);
+     ready = { run: run + 1, at: at + INSIDE_FRAME, lead: (start - at) / pace, rolling: false, started: 0, sent: now() };
+@@ -138,7 +178,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+     const moved = element.currentTime - ready.at;
+     if (moved <= 0) return;
+     if (ready.started) { startSeconds = clamp((now() - ready.started) / 1000 - moved / pace, 0, MAX_DELAY); ready.started = 0; }
+-    const ahead = (element.currentTime - next.sourceIn / FPS) / pace + remaining - early() - ARRIVE_AHEAD;
++    const ahead = (element.currentTime - secondsOf(next.sourceIn)) / pace + remaining - early() - ARRIVE_AHEAD;
+     setRate(element, Math.abs(ahead) < CLOSE_ENOUGH ? pace : pace * clamp(1 - ahead / Math.max(remaining, 0.05), 0.5, 2));
+   }
+ 
+@@ -156,7 +196,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+   }
+   /** The scene on screen is over. Its last picture stays until the next scene can be shown. */
+   function leave(remaining) {
+-    const old = screen(), fresh = behind(), start = runs[run + 1].sourceIn / FPS;
++    const old = screen(), fresh = behind(), start = secondsOf(runs[run + 1].sourceIn);
+     if (!fresh) return;
+     const ahead = fresh.currentTime - start;
+     if (inPlace(fresh) && ahead >= 0 && ahead <= MAX_AHEAD) { swap(); return; }
+@@ -174,7 +214,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+     stop(); for (const element of elements) if (element && !element.paused) element.pause();
+     if (behind()) behind().dataset.front = 'false';
+     const element = screen(), last = shownSourceFrame(timeline, durationFrames - 1);
+-    if (!element.ended && Math.floor(element.currentTime * FPS + 0.001) !== last) { settling = true; element.currentTime = last / FPS + INSIDE_FRAME; }
++    if (!element.ended && Math.floor(sourceOf(element) + 0.001) !== last) { settling = true; element.currentTime = stillAt(last); }
+     report(); emit('timeupdate', 'pause', 'ended');
+   }
+ 
+@@ -210,7 +250,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+     const other = behind();
+     if (other) { if (!other.paused) other.pause(); other.dataset.front = 'false'; }
+     dismiss(); ready = { ...ready, run: -1, rolling: false };
+-    const target = sourcePosition(timeline, frame) / FPS + INSIDE_FRAME;
++    const target = stillAt(sourcePosition(timeline, frame));
+     if (standing.element === element && standing.time === target && Math.abs(element.currentTime - target) < 0.0005) {
+       // On its way there already; asking again would only start the same search over.
+       if (element.seeking) { seeking = true; return; }
+@@ -222,16 +262,44 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+   }
+   function send(element, time) { standing = { element, time }; element.currentTime = time; }
+ 
++  /**
++   * The other file takes over at the picture on screen, unseen: only while nothing plays, and only after the new
++   * element has really drawn that picture. Anything that moves in between simply starts the wait again.
++   */
++  function succeed() {
++    const next = successor;
++    if (!next || !screen() || playing || seeking || settling || peeking || next.first.readyState < HAVE_METADATA) return;
++    const time = stillAt(Math.floor(sourcePosition(timeline, frameAt(held))), next.clock);
++    if (next.time !== time) {
++      next.time = time; next.drawn = false; next.first.dataset.front = 'next';
++      // Both have to happen, in either order: the search is over, and its picture has been drawn.
++      let missing = 2; const arrived = () => { if (--missing === 0 && successor === next && next.time === time) { next.drawn = true; succeed(); } };
++      let drawn = false; const picture = () => { if (!drawn) { drawn = true; arrived(); } };
++      next.first.addEventListener('seeked', () => { arrived(); setTimer(picture, 150); }, { once: true });
++      next.first.requestVideoFrameCallback?.(picture);
++      next.first.currentTime = time; return;
++    }
++    if (!next.drawn || next.first.seeking) return;
++    successor = null; dismiss();
++    const before = elements.filter(Boolean);
++    clock = next.clock; front = 0; listen(0, next.first); listen(1, next.second);
++    next.first.dataset.front = 'true'; if (next.second) next.second.dataset.front = 'false';
++    standing = { element: next.first, time }; ready = { ...ready, run: -1, rolling: false };
++    applySettings(); prepare();
++    // The old element leaves a moment later, so there is always a picture.
++    setTimer(() => { for (const element of before) element.dataset.front = 'false'; next.done(); }, HIDDEN_AFTER);
++  }
++
+   const handlers = {
+     loadedmetadata() { if (runs.length) go(held); dispatch('loadedmetadata'); },
+     seeked() {
+       if (screen().seeking) return;
+-      if (settling) { settling = false; return; }
++      if (settling) { settling = false; if (playing) step(); else succeed(); return; }
+       if (peeking) return;
+       seeking = false; applySettings(); prepare();
+       if (playing && screen().paused) void Promise.resolve(screen().play()).catch(() => {});
+       report(); dispatch('seeked');
+-      if (playing) step();
++      if (playing) step(); else succeed();
+     },
+     timeupdate() { if (seeking || settling || peeking) return; dispatch('timeupdate'); if (playing) step(); },
+     ended() { if (!playing) return; if (runs[run + 1]) step(); else finish(); },
+@@ -260,12 +328,19 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+ 
+   return {
+     /** Takes the page's elements. The second one is only needed for timelines with cuts. */
+-    attach(first, second = null) {
++    attach(first, second = null, of = COPY_CLOCK) {
++      clock = of;
+       if (elements[0] !== first) listen(0, first);
+       if (elements[1] !== second) listen(1, second);
+       if (!elements[front]) front = 0;
+       elements.forEach((element, index) => { if (element) element.dataset.front = String(index === front); });
+     },
++    /** Gives the player elements with the same pictures from another file. `done` is called once they have taken over. */
++    replace(first, second, of, done) {
++      const next = successor = { first, second, clock: of, time: null, drawn: false, done };
++      if (first.readyState < HAVE_METADATA) first.addEventListener('loadedmetadata', () => { if (successor === next) succeed(); }, { once: true }); else succeed();
++      return () => { if (successor === next) successor = null; };
++    },
+     /** Another edit of the same file, or a new file the elements were just given. Playback stops at `frame`, or where it was. */
+     load({ timelineMap, durationFrames: frames, frame }) {
+       timeline = timelineMap; runs = playbackRuns(timelineMap); durationFrames = Math.max(1, frames);
+@@ -282,7 +357,7 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+       const element = screen();
+       if (playing || !element || element.readyState < HAVE_METADATA) return;
+       if (sourceFrame === null) { if (peeking) go(held); return; }
+-      const time = sourceFrame / FPS + INSIDE_FRAME;
++      const time = stillAt(sourceFrame);
+       peeking = true; if (Math.abs(element.currentTime - time) > 0.0005) send(element, time);
+     },
+     destroy() { stop(); dismiss(); playing = false; watcher = null; listen(0, null); listen(1, null); },
+@@ -317,9 +392,11 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
+       if (playing) {
+         held = current(); playing = false; waiting = false; stop(); report(); emit('timeupdate', 'pause');
+         if (behind()) behind().dataset.front = 'false';
+-        if (ready.rolling) { for (const element of elements) if (element && !element.paused) element.pause(); prepare(); return; }
++        if (ready.rolling) { for (const element of elements) if (element && !element.paused) element.pause(); prepare(); if (clock !== COPY_CLOCK && !seeking && !ended) { settling = true; send(screen(), stillAt(sourcePosition(timeline, frameAt(held)))); return; } succeed(); return; }
+       }
+       for (const element of elements) if (element && !element.paused) element.pause();
++      if (clock !== COPY_CLOCK && screen() && !seeking && !ended) { settling = true; send(screen(), stillAt(sourcePosition(timeline, frameAt(held)))); return; }
++      succeed();
+     },
+     get currentTime() { return current(); },
+     set currentTime(seconds) { go(seconds); },
+diff --git a/packages/core/types.ts b/packages/core/types.ts
+index bdb22f5..b341d1b 100644
+--- a/packages/core/types.ts
++++ b/packages/core/types.ts
+@@ -11,7 +11,9 @@ export interface Drawing { id: string; kind: DrawingKind; text?: string; color:
+ export interface SourceRange { frameIn: number; frameOut: number }
+ export interface TimelineSegment { sourceIn: number; sourceOut: number; outputIn: number; outputOut: number; speed: number; volume: number }
+ export interface Project { id: string; name: string; activeVersionId: string; createdAt: string }
+-export interface Asset { id: string; name: string; durationFrames: number; fps: 30; width: number; height: number; hasAudio: boolean; mediaUrl: string; thumbnailUrl: string; originalFps?: string; audioOffsetSeconds?: number }
++export interface Asset { id: string; name: string; durationFrames: number; fps: 30; width: number; height: number; hasAudio: boolean; mediaUrl: string; thumbnailUrl: string; originalFps?: string; audioOffsetSeconds?: number;
++  /** The original as the browser can be given it, until its review copy (`mediaUrl`) is there. `times` are the moments of its pictures. */ original?: { url: string; type: string; times: { first: number; unit: number; step?: number; steps?: number[] | null; count: number; frames: number }; sound: boolean };
++  /** Missing on projects from before originals opened at once: their copy is ready. */ copy?: { status: 'making' | 'ready' | 'failed'; error?: string } }
+ /** Local automatic speech-to-text the user started explicitly. It can be wrong; the audio stays the source. */
+ export interface AttachmentTranscript { source: 'asr'; engine: string; model?: string; language?: string; text: string; segments: { startMs: number; endMs: number; text: string }[]; createdAt: string }
+ export interface Attachment { id: string; name: string; role: 'reference' | 'insert' | 'voice'; mimeType: string; mediaUrl: string; createdAt: string; transcript?: AttachmentTranscript }
