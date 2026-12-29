@@ -1,10 +1,10 @@
 import { open } from 'node:fs/promises';
 import { addStep, anchoredVersions, describeEdits, dropCovered, dropNormal, findDraft, headId } from '../../packages/core/drafts.mjs';
 import { isVisualOp } from '../../packages/core/layer-snapshot.mjs';
-import { createGraphic, mapToOutput, mapToSource } from './engine.mjs';
+import { SEGMENT_LIMIT, createGraphic, mapToOutput, mapToSource } from './engine.mjs';
 import { validateRenderSelection } from './render-validation.mjs';
 
-const EDIT_TYPES = ['cut', 'trim', 'speed', 'audio', 'subtitle'], EDIT_VALUES = ['factor', 'volume', 'text', 'color', 'size', 'look'], EDITS_AT_ONCE = 200, LABEL_LIMIT = 40;
+const EDIT_TYPES = ['cut', 'trim', 'speed', 'audio', 'subtitle'], EDIT_VALUES = ['factor', 'volume', 'text', 'color', 'size', 'look'], EDITS_AT_ONCE = SEGMENT_LIMIT, LABEL_LIMIT = 40;
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const given = (value, keys) => Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 const onlyKeys = (value, keys) => isObject(value) && Object.keys(value).every(key => keys.includes(key));

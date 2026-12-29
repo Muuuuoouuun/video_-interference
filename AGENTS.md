@@ -2,6 +2,7 @@
 
 - This project is developed in `/Volumes/OneTouch/video_interference`.
 - Current prototype focus, per the latest user instruction: capture and hand off timestamped scene content and feedback, not video files. The default flow is local video review → point/range → scene description and feedback/drawings → save → portable feedback export. Keep interpretation, approval and video rendering as optional advanced editing features. Follow `docs/피드백프로토타입.md`.
+- Direction added by the user on 2026-12-29: drafts that play without rendering, quick and simple editing in the same workspace, AI-friendly above all, then an easy shorts layout. `docs/이어서작업.md` lists what is done and what comes next.
 - Prioritize the desktop video review and editing workspace. Mobile work is deferred to a later phase.
 - The first user is a solo video creator. Keep requests, interpreted operations, approval, rendering, and version selection distinct.
 - Rank product decisions by essence, convenience, then usability. Preserve scene and intent first, reduce repeated input next, and make state and next action clear. Follow `docs/제품원칙.md`.

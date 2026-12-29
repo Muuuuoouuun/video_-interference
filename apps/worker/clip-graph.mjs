@@ -18,7 +18,7 @@ export function openSequence(sequence, { video, audio }) {
   if (!gaps.length) return { filters, video, audio };
   // Every frame moves back by what is inserted in front of it; the last one before a gap is repeated into it.
   const moved = gaps.map(gap => `+gte(N,${gap.at})*${gap.length}`).join(''), black = gaps.map(gap => shownDuring({ frameIn: gap.start, frameOut: gap.start + gap.length })).join('+');
-  filters.push(`[${video}]setpts='(N${moved})/(${FPS}*TB)',fps=${FPS}:start_time=0,tpad=stop_mode=clone:stop_duration=${seconds(frames - baseFrames + FPS)},trim=end_frame=${frames},drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='${black}'[openedv]`);
+  if (video) filters.push(`[${video}]setpts='(N${moved})/(${FPS}*TB)',fps=${FPS}:start_time=0,tpad=stop_mode=clone:stop_duration=${seconds(frames - baseFrames + FPS)},trim=end_frame=${frames},drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='${black}'[openedv]`);
   const samples = count => Math.round(count / FPS * 48000), pieces = sequencePieces(sequence), parts = [];
   filters.push(`[${audio}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=${samples(baseFrames)},atrim=end_sample=${samples(baseFrames)},asplit=${pieces.length}${pieces.map((_, index) => `[scene${index}]`).join('')}`);
   const silence = length => { const label = `silence${parts.length}`; filters.push(`anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample=${samples(length)}[${label}]`); parts.push(`[${label}]`); };
@@ -30,7 +30,16 @@ export function openSequence(sequence, { video, audio }) {
   });
   if (position < frames) silence(frames - position);
   filters.push(`${parts.join('')}concat=n=${parts.length}:v=0:a=1[openeda]`);
-  return { filters, video: 'openedv', audio: 'openeda' };
+  return { filters, video: video && 'openedv', audio: 'openeda' };
+}
+
+/** Fits a laid video into its region without cutting it, in the middle. */
+export function clipPlace(region, asset) {
+  const box = { x: Math.round(region.x * asset.width), y: Math.round(region.y * asset.height), w: Math.max(2, Math.round(region.w * asset.width)), h: Math.max(2, Math.round(region.h * asset.height)) };
+  return {
+    scale: `scale='trunc(iw*sar/2)*2':ih,scale=w=${box.w}:h=${box.h}:force_original_aspect_ratio=decrease,setsar=1`,
+    position: `x=${box.x}+(${box.w}-overlay_w)/2:y=${box.y}+(${box.h}-overlay_h)/2`,
+  };
 }
 
 /**
@@ -45,9 +54,9 @@ export function clipGraph(clips, { asset, durationFrames, firstInput, video, aud
     // A hair before the frame's timestamp keeps rounding from skipping the first frame.
     args.push('-ss', String(Math.max(0, clip.trimIn / FPS - (clip.kind === 'video' ? 0.001 : 0))), '-t', String(frames / FPS + 0.2), '-i', clip.path);
     if (clip.kind === 'video' && picture) {
-      const box = { x: Math.round(clip.region.x * asset.width), y: Math.round(clip.region.y * asset.height), w: Math.max(2, Math.round(clip.region.w * asset.width)), h: Math.max(2, Math.round(clip.region.h * asset.height)) };
-      filters.push(`[${source}:v:0]fps=30:start_time=0,scale='trunc(iw*sar/2)*2':ih,scale=w=${box.w}:h=${box.h}:force_original_aspect_ratio=decrease,setsar=1,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=PTS-STARTPTS+${seconds(clip.frameIn)}/TB[clipv${index}]`);
-      filters.push(`[${picture}][clipv${index}]overlay=x=${box.x}+(${box.w}-overlay_w)/2:y=${box.y}+(${box.h}-overlay_h)/2:enable='${shownDuring(clip)}':eof_action=pass[clipped${index}]`);
+      const { scale, position } = clipPlace(clip.region, asset);
+      filters.push(`[${source}:v:0]fps=30:start_time=0,${scale},tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=PTS-STARTPTS+${seconds(clip.frameIn)}/TB[clipv${index}]`);
+      filters.push(`[${picture}][clipv${index}]overlay=${position}:enable='${shownDuring(clip)}':eof_action=pass[clipped${index}]`);
       picture = `clipped${index}`;
     }
     if (!clip.hasAudio || clip.volume === 0) return;

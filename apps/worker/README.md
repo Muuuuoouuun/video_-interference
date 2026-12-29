@@ -69,6 +69,37 @@ When available, the initial project copies the repository-local `fixtures/demo.m
 
 Security: loopback binding, exact Host/Origin checks, cross-site request rejection, no permissive CORS, generated storage paths, no caller-provided commands or filesystem paths, image decoding validation, ffprobe media validation, subprocess argument arrays with no shell, and approval validation before rendering. SQLite persists the local project and immutable render snapshots. Interrupted jobs are marked failed on restart.
 
+## MP4 exports in parts
+
+`renderVideo` (`engine.mjs`) hands an export to `writeMovie` (`movie.mjs`). `movieParts` (`movie-parts.mjs`) splits the
+finished picture into parts of up to 240 frames whose edges lie on fixed frames of the original, so an edit only changes
+the parts it touches and the ones behind it just move. Every part is one H.264 file in `storage/jobs/movie-parts/`,
+named after everything that decides how it looks: the source file, the scenes, captions and laid videos inside it, the
+encoder settings and the FFmpeg version. A part that exists is used again. The sound is written in one pass beside the
+parts, then everything is joined without encoding (`setts` puts each picture back on its exact frame).
+
+- Reading starts near the part (`-seek_timestamp`, `-copyts`) and pictures are numbered from the first one of the file,
+  so a part shows the same frames as a run over the whole file. `tests/movie-parts-native.test.mjs` compares the two frame
+  by frame for 30, 24 and 29.97 fps, uneven times, open GOPs, HEVC and a file that does not start at zero.
+- Containers without an exact index (such as MPEG-TS), and any part that ends up with the wrong number of frames, fall
+  back to one FFmpeg run over the original (`writeAtOnce`). `/api/render` always uses that run, because it measures scene
+  changes on the way.
+- Parts are written under a temporary name and renamed, so a cancelled export leaves only finished parts, which the next
+  one uses. About 2 GB are kept, the latest first. Deleting the folder is safe.
+- Half as many parts as cores run side by side, at most six, and fewer for pictures larger than 1080p. `partsAtOnce`
+  overrides that; `node scripts/benchmark-movie.mjs --video <file> --at-once 2,4,6` compares values on a computer.
+- A version may have 300 scenes (`SEGMENT_LIMIT`). FFmpeg looks through all filters at every step, so the sound of many
+  scenes is split in groups: 300 scenes of a ten-minute talk took 32 s before and 3.8 s now, with identical samples.
+
+Measured on 2026-12-29 in a 4-core Linux container (1080p, 24 s, two cuts, one speed change, three captions; old and new
+code taken in turns):
+
+| Export | Before | After |
+| --- | --- | --- |
+| First | 9.7 s | 9.9–10.0 s |
+| After changing one caption | 9.4–9.8 s | 3.5 s |
+| After one more cut | 8.8–9.1 s | 3.3–3.6 s |
+
 ## Still extraction and request reliability
 
 Scene bundles, feedback exports, overview grids and timeline filmstrips extract exact
@@ -76,7 +107,7 @@ frames of the zero-based 30fps review/render versions. `planCanonicalFrameRuns`
 groups the requested frames into decode runs: frames closer than 4 seconds share one
 run, and each run seeks to a whole second with one second of preroll
 (`planCanonicalFrameDecode`). Runs execute as separate single-threaded FFmpeg
-processes with bounded parallelism (`parallel.mjs`), so twelve thumbnails spread
+processes with bounded parallelism (`parallel.mjs`), so a dozen thumbnails spread
 over ten minutes decode a few seconds of video instead of almost all of it. A run
 that returns the wrong number of images is reported as missing frames, never
 shifted onto neighbours. Source VFR footage must be normalized before using this path.

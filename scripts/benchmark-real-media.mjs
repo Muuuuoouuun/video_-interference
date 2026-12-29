@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { access, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolve, join } from 'node:path';
@@ -51,6 +51,8 @@ if (nativeTiming) {
   await chmod(wrapper, 0o755); process.env.FFMPEG_PATH = wrapper;
 }
 const engine = await import(pathToFileURL(enginePath));
+/** Parts kept from an earlier run would make a first export look as quick as a second one. */
+const forgetParts = directory => rm(join(directory, 'movie-parts'), { recursive: true, force: true });
 const specs = [
   { id: 'landscape-audio-full35', relative: 'out/ClassIn_35s_v3_share.mp4' },
   { id: 'landscape-silent-full35', relative: 'out/ClassIn_35s_silent.mp4' },
@@ -145,6 +147,7 @@ async function runBasic(spec) {
   const ops = [op('cut', 30, 60), op('speed', Math.floor(n * .30), Math.floor(n * .50), { factor: 2 }), op('subtitle', Math.floor(n * .15), Math.floor(n * .25), { kind: 'text', text: '실제 영상 편집 검증' }), op('overlay', Math.floor(n * .55), Math.floor(n * .70), { kind: 'image', assetRef: 'yellow' }, { region: { x: .05, y: .05, w: .20, h: .20 } })];
   const outputPath = join(directory, 'edited.mp4'), expected = engine.compileTimeline(n, ops);
   // Match server.mjs: final edits decode the preserved original, never the compressed preview.
+  await forgetParts(directory);
   const rendered = await measure(() => engine.renderVideo({ asset, sourcePath, ops, outputPath, workingDirectory: join(directory, 'render'), files: { yellow: { normalizedPath: yellowPath } } }));
   assert.equal(rendered.value.durationFrames, expected.at(-1).outputOut);
   const outputInfo = await validateResult(rendered.value, outputPath);
@@ -176,10 +179,12 @@ async function runStress() {
     const compileStarted = performance.now(), map = engine.compileTimeline(asset.durationFrames, ops), compileMs = performance.now() - compileStarted;
     const directory = join(outputRoot, id); await mkdir(directory, { recursive: true });
     const outputPath = join(directory, 'edited.mp4');
+    await forgetParts(directory);
     const rendered = await measure(() => engine.renderVideo({ asset, sourcePath: previewPath, ops, outputPath, workingDirectory: join(directory, 'render') }));
     await validateResult(rendered.value, outputPath);
-    const filters = await readFile(join(directory, 'render/filters.txt'), 'utf8');
-    const row = { id, compileMs, segments: map.length, graphicsInputs: (filters.match(/overlay=/g) || []).length, filterBytes: Buffer.byteLength(filters), elapsedMs: rendered.elapsedMs, peakFfmpegRssKiB: rendered.peakFfmpegRssKiB, peakFfmpegCpuPercent: rendered.peakFfmpegCpuPercent, nativeResources: rendered.nativeResources, outputPath, diagnostics: rendered.value.diagnostics || null };
+    // Only an export in one run leaves its filters behind.
+    const filters = await readFile(join(directory, 'render/filters.txt'), 'utf8').catch(() => null);
+    const row = { id, compileMs, segments: map.length, graphicsInputs: filters === null ? rendered.value.diagnostics?.graphicInputs : (filters.match(/overlay=/g) || []).length, filterBytes: filters === null ? null : Buffer.byteLength(filters), elapsedMs: rendered.elapsedMs, peakFfmpegRssKiB: rendered.peakFfmpegRssKiB, peakFfmpegCpuPercent: rendered.peakFfmpegCpuPercent, nativeResources: rendered.nativeResources, outputPath, diagnostics: rendered.value.diagnostics || null };
     report.stress.push(row); console.log(JSON.stringify({ event: 'stress-pass', ...row }));
   }
   const manyOverlays = Array.from({ length: 105 }, (_, i) => op('overlay', i * 2, i * 2 + 1, { kind: 'box' }, { id: `many-${i}` }));
@@ -188,11 +193,12 @@ async function runStress() {
   catch (error) { manyResult = { error: error.message }; }
   report.stress.push({ id: 'compile-105-overlays', operations: 105, ...manyResult });
   if (suite === 'baseline') return;
-  assert.equal(manyResult.segments, 1, 'overlay-only ranges must not inflate temporal segment count or hit the 100 segment cap');
+  assert.equal(manyResult.segments, 1, 'overlay-only ranges must not inflate temporal segment count or hit the segment cap');
   const points = Array.from({ length: 1000 }, (_, i) => ({ x: .08 + .80 * i / 999, y: .45 + .10 * Math.sin(i / 35) }));
   const drawings = Array.from({ length: 30 }, (_, i) => ({ id: `pen-${i}`, kind: i === 0 ? 'arrow' : 'pen', color: '#ff00ff', strokeWidth: 3, opacity: 1, points: i === 0 ? [{ x: .10, y: .20 }, { x: .80, y: .20 }] : points.map(p => ({ x: p.x, y: Math.min(.95, p.y + i * .004) })) }));
   const ops = [op('overlay', 30, 210, { kind: 'drawing', drawings }, { id: 'arrow-pen-30x1000' })], directory = join(outputRoot, 'arrow-pen-30x1000');
   await mkdir(directory, { recursive: true }); const outputPath = join(directory, 'edited.mp4');
+  await forgetParts(directory);
   const rendered = await measure(() => engine.renderVideo({ asset, sourcePath: previewPath, ops, outputPath, workingDirectory: join(directory, 'render') }));
   await validateResult(rendered.value, outputPath);
   const image = await frame(outputPath, 90, 'arrow-pen-rendered'), pixel = image.pixel(asset.width * .35, asset.height * .20);

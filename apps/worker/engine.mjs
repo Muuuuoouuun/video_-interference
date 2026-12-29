@@ -1,82 +1,21 @@
-import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { accessSync, constants } from 'node:fs';
 import { mkdir, writeFile, access, stat, rename } from 'node:fs/promises';
-import { join, dirname, delimiter } from 'node:path';
+import { join, dirname } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
 import { CAPTION_FONT, CAPTION_REGION, captionLayout, captionSvg } from '../../packages/core/caption.mjs';
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
 import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
 import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
+import { checkCancellation, ffmpegPath, ffprobePath, probe, resolveMediaBinary, run, shutdownMediaProcesses } from './media-process.mjs';
+import { MOVIE_ENCODER, MOVIE_SOUND, writeMovie } from './movie.mjs';
 
-export { mapToOutput, mapToSource };
+export { ffmpegPath, ffprobePath, mapToOutput, mapToSource, probe, resolveMediaBinary, run, shutdownMediaProcesses };
 export const FPS = 30;
 
-/**
- * An explicit env path wins. Otherwise prefer PATH so Linux and user-installed builds work,
- * then fall back to Homebrew: desktop launches on macOS may have a minimal PATH that omits it.
- */
-export function resolveMediaBinary(name, explicit, { searchPath = process.env.PATH ?? '', candidates = [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`] } = {}) {
-  if (explicit) return explicit;
-  const executable = path => { try { accessSync(path, constants.X_OK); return true; } catch { return false; } };
-  return [...searchPath.split(delimiter).filter(Boolean).map(folder => join(folder, name)), ...candidates].find(executable) ?? name;
-}
-export const ffmpegPath = resolveMediaBinary('ffmpeg', process.env.FFMPEG_PATH);
-export const ffprobePath = resolveMediaBinary('ffprobe', process.env.FFPROBE_PATH);
 const X264_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'];
 /** Review proxy only (renders keep their own settings). superfast imports ~1.4x faster than veryfast at equal or better SSIM, with larger files. */
 export const proxyPreset = X264_PRESETS.includes(process.env.VI_PROXY_PRESET) ? process.env.VI_PROXY_PRESET : 'superfast';
-
-const canceledError = () => Object.assign(new Error('렌더를 취소했습니다.'), { name: 'AbortError' });
-const checkCancellation = signal => { if (signal?.aborted) throw canceledError(); };
-const nativeProcesses = new Set();
-let mediaShuttingDown = false;
-
-/** Stop every FFmpeg/ffprobe child, including import/context work, and wait for actual process close. */
-export async function shutdownMediaProcesses() {
-  mediaShuttingDown = true;
-  const running = [...nativeProcesses];
-  for (const process of running) process.stop();
-  await Promise.all(running.map(process => process.closed));
-}
-
-export function run(binary, args, { onProgress, onOutput, durationSeconds, timeout = 900_000, signal } = {}) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted || mediaShuttingDown) return reject(canceledError());
-    const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '', progressBuffer = '';
-    let timedOut = false, forceKill, stopRequested = false, resolveClosed;
-    const abort = () => { if (stopRequested) return; stopRequested = true; proc.kill('SIGTERM'); forceKill = setTimeout(() => proc.kill('SIGKILL'), 1000); forceKill.unref(); };
-    const native = { stop: abort, closed: new Promise(resolve => { resolveClosed = resolve; }) };
-    nativeProcesses.add(native);
-    const timer = setTimeout(() => { timedOut = true; proc.kill('SIGKILL'); }, timeout);
-    const cleanup = () => { clearTimeout(timer); clearTimeout(forceKill); signal?.removeEventListener('abort', abort); nativeProcesses.delete(native); resolveClosed(); };
-    signal?.addEventListener('abort', abort, { once: true });
-    proc.stdout.on('data', chunk => {
-      if (onOutput) { onOutput(chunk); return; }
-      stdout += chunk.toString();
-      if (stdout.length > 2_000_000) stdout = stdout.slice(-2_000_000);
-      progressBuffer += chunk.toString();
-      const lines = progressBuffer.split('\n'); progressBuffer = lines.pop();
-      for (const line of lines) if (!signal?.aborted && line.startsWith('out_time_us=') && onProgress && durationSeconds) {
-        onProgress(Math.min(0.98, Number(line.slice(12)) / 1_000_000 / durationSeconds));
-      }
-    });
-    proc.stderr.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-16_000); });
-    proc.on('error', error => { cleanup(); reject(new Error(`미디어 엔진을 실행하지 못했습니다: ${error.message}`)); });
-    proc.on('close', code => {
-      cleanup();
-      if (signal?.aborted || stopRequested) reject(canceledError());
-      else if (timedOut) reject(new Error('미디어 처리 시간이 초과됐습니다.'));
-      else code === 0 ? resolve(stdout) : reject(new Error(`FFmpeg 처리 실패 (${code}): ${stderr.slice(-2000)}`));
-    });
-  });
-}
-
-export async function probe(path, { signal } = {}) {
-  return JSON.parse(await run(ffprobePath, ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], { timeout: 30_000, signal }));
-}
 
 function streamStartSeconds(stream) {
   if (stream?.start_time !== undefined && Number.isFinite(Number(stream.start_time))) return Number(stream.start_time);
@@ -128,6 +67,9 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
   return { durationFrames, fps: FPS, width: canonical.width, height: canonical.height, hasAudio, audioOffsetSeconds, originalFps: video.avg_frame_rate || video.r_frame_rate };
 }
 
+/** What still fits into the arguments of one FFmpeg run. Ten minutes of talk with every pause cut out need about 100. */
+export const SEGMENT_LIMIT = 300;
+
 export function compileTimeline(durationFrames, ops) {
   if (!Number.isInteger(durationFrames) || durationFrames < 1) throw new Error('원본 길이가 유효하지 않습니다.');
   const executable = ops.filter(op => op.type !== 'note');
@@ -158,7 +100,7 @@ export function compileTimeline(durationFrames, ops) {
     map.push({ sourceIn, sourceOut, outputIn: output, outputOut, speed, volume }); output = outputOut;
   }
   if (!map.length || output < 1) throw new Error('모든 영상을 삭제할 수는 없습니다. 남길 구간을 지정해 주세요.');
-  if (map.length > 100) throw new Error('첫 초안은 최대 100개의 편집 구간을 지원합니다.');
+  if (map.length > SEGMENT_LIMIT) throw new Error(`한 영상은 최대 ${SEGMENT_LIMIT}개의 편집 구간을 지원합니다.`);
   return map;
 }
 
@@ -169,6 +111,23 @@ function tempoChain(factor) {
   while (factor < 0.5) { steps.push(0.5); factor /= 0.5; }
   steps.push(factor);
   return steps.map(value => `atempo=${value}`).join(',');
+}
+/**
+ * The version's sound: every scene cut out, sped up and levelled, each exactly as long as its pictures. FFmpeg looks
+ * through all filters for every step it takes, so a talk with hundreds of cuts is split in groups first, and scenes
+ * only get the filters they need.
+ */
+function sceneSound(timelineMap, input, offset) {
+  const size = Math.ceil(Math.sqrt(timelineMap.length)), groups = Array.from({ length: Math.ceil(timelineMap.length / size) }, (_, group) => timelineMap.slice(group * size, (group + 1) * size));
+  const cut = (scenes, more = '') => `atrim=start=${scenes[0].sourceIn / FPS}:end=${scenes.at(-1).sourceOut / FPS}${more}`, restart = ',asetpts=PTS-STARTPTS';
+  return [
+    `[${input}:a:0]${alignedAudio(offset)},apad=whole_dur=${timelineMap.at(-1).sourceOut / FPS},asplit=${groups.length}${groups.map((_, group) => `[ag${group}]`).join('')}`,
+    ...groups.map((scenes, group) => `[ag${group}]${cut(scenes)},asplit=${scenes.length}${scenes.map((_, index) => `[as${group * size + index}]`).join('')}`),
+    ...timelineMap.map((scene, index) => {
+      const seconds = (scene.outputOut - scene.outputIn) / FPS, tempo = scene.speed === 1 ? '' : `,${tempoChain(scene.speed)}`, volume = scene.volume === 1 ? '' : `,volume=${scene.volume}`;
+      return `[as${index}]${cut([scene], restart)}${tempo}${volume}${tempo ? `,apad=whole_dur=${seconds},atrim=duration=${seconds}${restart}` : ''}[a${index}]`;
+    }),
+  ];
 }
 const validColor = color => /^#[a-f\d]{6}$/i.test(color || '') ? color : '#DFFF00';
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -227,7 +186,12 @@ async function batchGraphic(asset, group, directory) {
   return { ...result, batchCacheHit: false };
 }
 
-export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), files = {}, clips = [], sceneScoresPath, onProgress, signal }) {
+/**
+ * Writes one version, with clips where asked for, as an MP4. It is put together from parts that are kept for the next
+ * export; originals that can only be read from their start, and versions whose scene changes are measured on the way,
+ * are written in one run.
+ */
+export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], sceneScoresPath, partsAtOnce, onProgress, signal }) {
   checkCancellation(signal);
   await mkdir(workingDirectory, { recursive: true });
   const timelineMap = compileTimeline(asset.durationFrames, ops);
@@ -235,9 +199,6 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   const sequence = clipSequence(timelineMap.at(-1).outputOut, clips), durationFrames = sequence.frames;
   const audioOffsetSeconds = !asset.hasAudio ? 0 : Number.isFinite(asset.audioOffsetSeconds) ? asset.audioOffsetSeconds : audioOffsetFromInfo(await probe(sourcePath, { signal }));
   checkCancellation(signal);
-  const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
-  let audioInput = 0, nextInput = 1;
-  if (!asset.hasAudio) { args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); audioInput = 1; nextInput = 2; }
   const graphicStart = Date.now(), groups = [];
   let graphicOps = 0, rasterCacheHits = 0;
   for (const op of ops.filter(op => ['subtitle', 'overlay'].includes(op.type))) {
@@ -254,20 +215,48 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   const graphics = [];
   for (const group of groups) {
     checkCancellation(signal);
-    const graphic = await batchGraphic(asset, group, graphicCacheDirectory);
-    // One picture that the overlay keeps repeating: a looped input would be read and decoded again for every frame.
-    args.push('-threads', '1', '-i', graphic.path);
-    graphics.push({ ...graphic, input: nextInput++ });
+    graphics.push(await batchGraphic(asset, group, graphicCacheDirectory));
   }
   const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
+  const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
+  let written = null;
+  if (!sceneScoresPath) {
+    const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
+    const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
+    try { written = await writeMovie({ ...plan, sound, directory: partsDirectory, mostAtOnce: partsAtOnce }); if (written) await checkLength(plan); }
+    catch (error) {
+      checkCancellation(signal);
+      process.stderr.write(`나눠 만들기를 건너뛰고 한 번에 만듭니다: ${error.message}\n`); written = null;
+    }
+  }
+  if (!written) { await writeAtOnce(plan); await checkLength(plan); }
+  Object.assign(diagnostics, written ?? {}, { renderMs: Date.now() - renderStart });
+  if (thumbnailPath) await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(2, durationFrames / FPS / 3)), '-i', outputPath, '-frames:v', '1', '-vf', 'scale=640:-2', thumbnailPath], { signal });
+  checkCancellation(signal);
+  await writeFile(join(workingDirectory, 'render-diagnostics.json'), JSON.stringify(diagnostics, null, 2));
+  return { timelineMap, durationFrames, diagnostics };
+}
+
+async function checkLength({ outputPath, durationFrames, signal }) {
+  const video = (await probe(outputPath, { signal })).streams.find(stream => stream.codec_type === 'video');
+  if (Number(video?.nb_frames) !== durationFrames) throw new Error(`출력 프레임 검증 실패: 예상 ${durationFrames}, 실제 ${video?.nb_frames}`);
+}
+
+/** The whole video in one FFmpeg run, read from the start of the original. */
+async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }) {
+  const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
+  let audioInput = 0, nextInput = 1;
+  if (!asset.hasAudio) { args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); audioInput = 1; nextInput = 2; }
+  // One picture that the overlay keeps repeating: a looped input would be read and decoded again for every frame.
+  const firstGraphic = nextInput;
+  for (const graphic of graphics) { args.push('-threads', '1', '-i', graphic.path); nextInput++; }
   const filter = [];
   const count = timelineMap.length;
   filter.push(`[0:v:0]setpts=PTS-STARTPTS,fps=30,scale=${asset.width}:${asset.height},setsar=1,split=${count}${timelineMap.map((_, i) => `[vs${i}]`).join('')}`);
-  filter.push(`[${audioInput}:a:0]${alignedAudio(audioOffsetSeconds)},asplit=${count}${timelineMap.map((_, i) => `[as${i}]`).join('')}`);
+  filter.push(...sceneSound(timelineMap, audioInput, audioOffsetSeconds));
   for (let i = 0; i < count; i++) {
-    const segment = timelineMap[i], frames = segment.outputOut - segment.outputIn, seconds = frames / FPS;
+    const segment = timelineMap[i], frames = segment.outputOut - segment.outputIn;
     filter.push(`[vs${i}]trim=start_frame=${segment.sourceIn}:end_frame=${segment.sourceOut},setpts=(PTS-STARTPTS)/${segment.speed},fps=30,tpad=stop_mode=clone:stop_duration=1,trim=end_frame=${frames},setpts=PTS-STARTPTS[v${i}]`);
-    filter.push(`[as${i}]atrim=start=${segment.sourceIn / FPS}:end=${segment.sourceOut / FPS},asetpts=PTS-STARTPTS,${tempoChain(segment.speed)},volume=${segment.volume},apad=whole_dur=${seconds},atrim=duration=${seconds},asetpts=PTS-STARTPTS[a${i}]`);
   }
   filter.push(`${timelineMap.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${count}:v=1:a=1[joined][outa]`);
   // Joined scenes can start a microsecond off, which is enough to show a caption or a laid video one frame early or late.
@@ -276,7 +265,7 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   for (let index = 0; index < graphics.length; index++) {
     const graphic = graphics[index];
     const enable = graphic.ranges.map(shownDuring).join('+');
-    filter.push(`[${label}][${graphic.input}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat[graphic${index}]`);
+    filter.push(`[${label}][${firstGraphic + index}:v:0]overlay=x=${graphic.x}:y=${graphic.y}:enable='${enable}':eof_action=repeat[graphic${index}]`);
     label = `graphic${index}`;
   }
   let sound = 'outa';
@@ -290,16 +279,7 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   await writeFile(filterPath, filter.join(';\n'));
   // Scene scores ride on the same render decode; they only feed the estimated overview cuts.
   if (sceneScoresPath) { filter.push(`[${label}]split=2[rendered][scenes]`, `[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`); label = 'rendered'; }
-  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
+  args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), ...MOVIE_ENCODER, ...MOVIE_SOUND, '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
   if (sceneScoresPath) args.push('-map', '[scored]', '-t', String(durationFrames / FPS), '-f', 'null', '-');
-  const renderStart = Date.now();
   await run(ffmpegPath, args, { durationSeconds: durationFrames / FPS, onProgress, signal });
-  diagnostics.renderMs = Date.now() - renderStart;
-  const info = await probe(outputPath, { signal });
-  const video = info.streams.find(stream => stream.codec_type === 'video');
-  if (Number(video.nb_frames) !== durationFrames) throw new Error(`출력 프레임 검증 실패: 예상 ${durationFrames}, 실제 ${video.nb_frames}`);
-  if (thumbnailPath) await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-ss', String(Math.min(2, durationFrames / FPS / 3)), '-i', outputPath, '-frames:v', '1', '-vf', 'scale=640:-2', thumbnailPath], { signal });
-  checkCancellation(signal);
-  await writeFile(join(workingDirectory, 'render-diagnostics.json'), JSON.stringify(diagnostics, null, 2));
-  return { timelineMap, durationFrames, diagnostics };
 }

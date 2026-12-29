@@ -256,7 +256,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
       void api<ClipRender | null>('/api/clip-render').then(next => {
         if (stopped) return;
         setRender(next);
-        if (next?.status === 'completed') latest.current.onNotice('음악과 영상을 합친 MP4가 준비됐습니다.');
+        if (next?.status === 'completed') latest.current.onNotice('MP4가 준비됐습니다. 위쪽의 MP4 받기를 누르세요.');
         if (next?.status === 'failed') latest.current.onError(next.error || 'MP4를 만들지 못했습니다.');
       }).catch(() => { /* The next poll retries. */ });
     }, 500);

@@ -32,7 +32,9 @@ test('removing an inherited layer is allowed and keeps its historical snapshot u
   assert.equal(inherited[0].params.drawings[0].color, '#FFFFFF');
 });
 
-test('the existing temporal segment capacity is checked on source operations before a job starts', () => {
-  const speeds = Array.from({ length: 51 }, (_, index) => ({ ...op('speed', index * 3 + 1, index * 3 + 2, { factor: 2 }), id: `speed-${index}` }));
-  assert.throws(() => validateRenderSelection(180, [], speeds), /100개의 편집 구간/);
+test('the segment limit is checked on source operations before a job starts', () => {
+  // Every sped frame between two untouched stretches makes two more scenes.
+  const speeds = count => Array.from({ length: count }, (_, index) => ({ ...op('speed', index * 3 + 1, index * 3 + 2, { factor: 2 }), id: `speed-${index}` }));
+  assert.doesNotThrow(() => validateRenderSelection(480, [], speeds(149)));
+  assert.throws(() => validateRenderSelection(480, [], speeds(150)), /300개의 편집 구간/);
 });
