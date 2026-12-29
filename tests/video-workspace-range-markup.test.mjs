@@ -252,7 +252,7 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   const nothing = () => {};
   const clip = { id: 'clip_a', mediaId: 'song', versionId: version.id, startFrame: 300, trimIn: 0, durationFrames: 300, volume: 0.8, originalVolume: 1, fadeIn: 0, fadeOut: 0, createdAt: '2026-12-28T00:00:00Z' };
   const picture = { ...clip, id: 'clip_b', mediaId: 'broll', durationFrames: 90, region: { x: 0, y: 0, w: 1, h: 1 } };
-  const media = [{ id: 'song', kind: 'audio', name: '배경.mp3', mediaUrl: '/media/song', durationFrames: 300, hasAudio: true }, { id: 'broll', kind: 'video', name: '삽입.mp4', mediaUrl: '/media/broll', durationFrames: 90, hasAudio: false, width: 1920, height: 1080 }];
+  const media = [{ id: 'song', kind: 'audio', name: '배경.mp3', mediaUrl: '/media/song', durationFrames: 5400, hasAudio: true }, { id: 'broll', kind: 'video', name: '삽입.mp4', mediaUrl: '/media/broll', durationFrames: 90, hasAudio: false, width: 1920, height: 1080 }];
   const clips = { items: [clip, picture], media, selectedId: 'clip_a', uploading: null, render: null, renderStale: false, ...Object.fromEntries(['onSelect', 'onAddFiles', 'onCancelUpload', 'onChange', 'onToggleInsert', 'onRemove', 'onSplit', 'onDuplicate', 'onRender', 'onCancelRender'].map(name => [name, nothing])) };
   const html = markup({ clips });
   assert.match(html, /aria-pressed="true" aria-label="음악 클립 배경\.mp3, 00:10\.00–00:20\.00"/);
@@ -264,6 +264,8 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   assert.match(idle, /파일 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
   const compact = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : null, () => markup({ clips }));
   assert.doesNotMatch(compact, /vi-clip-lanes/); assert.match(compact, /--vi-timeline-height:48px/); assert.equal((compact.match(/<audio\b/g) ?? []).length, 1, 'clips keep playing');
+  const short = markup({ clips: { ...clips, media: media.map(file => file.id === 'song' ? { ...file, durationFrames: 300 } : file) } });
+  assert.match(short, /aria-label="음악 클립 배경\.mp3, 00:10\.00–00:20\.00"/); assert.doesNotMatch(short, /<audio\b/, 'a short sound plays from memory');
 });
 
 test('SSR an inserted video stands in the filmstrip and widens the timeline without renumbering any scene', () => {

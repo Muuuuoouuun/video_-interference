@@ -90,7 +90,7 @@ export function VideoWorkspace(props: VideoWorkspaceProps) {
   // What features see: the same object until something other than the playhead changes.
   const [rows, setRows] = useState<Record<string, number>>({});
   const reserveHeight = useCallback((id: string, height: number) => setRows(previous => (previous[id] ?? 0) === height ? previous : { ...previous, [id]: height }), []);
-  const command = useStableHandlers({ togglePlayback, pause: pauseVideo, seekFrame, seekPosition, readPosition, pauseAndReadFrame, pauseAndReadPosition, selectClip, changeClip: timeline.changeClip, selectEdit, reserveHeight });
+  const command = useStableHandlers({ togglePlayback, pause: pauseVideo, seekFrame, seekPosition, readPosition, pauseAndReadFrame, pauseAndReadPosition, selectClip, changeClip: timeline.changeClip, showClipAt: (id, region) => player.stageRef.current?.place(id, region), selectEdit, reserveHeight });
   const editRange = editing.range;
   const view = useShallowStable<WorkspaceView>({ version, versions, asset, clips, laidClips, drafts, sequence, axis, snapFrames: marks.snapFrames, range: editRange, picture: picture.overlayStyle, locked: editingLocked, readOnly: annotationsReadOnly, compact: mode.compact, simple: mode.simple, playhead, command });
   const insertId = player.insertHere?.id ?? null, position = player.position;

@@ -90,7 +90,7 @@ export function resolveClips(clips, media, versions, version) {
   const inserts = placed.filter(item => item.clip.insert).map(item => ({ ...item, scene: scene(item) }))
     .sort((a, b) => a.at - b.at || (a.scene === b.scene ? 0 : a.scene - b.scene) || a.index - b.index);
   const sequence = buildSequence(version.durationFrames, inserts.map(({ clip, at }) => ({ id: clip.id, at, length: clip.durationFrames })));
-  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'audio' ? {} : { region: clip.region }), ...(file.effect ? { effect: file.effect } : {}), ...extra });
+  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, mediaFrames: file.durationFrames, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'audio' ? {} : { region: clip.region }), ...(file.effect ? { effect: file.effect } : {}), ...extra });
   return [
     // An insert is the picture at that time, so it fills the frame and lies under every other clip.
     ...inserts.map((item, index) => resolved(item, sequence.gaps[index].start, { insertAt: item.at, originalVolume: 1, region: { ...CLIP_FULL_REGION } })),
@@ -173,6 +173,8 @@ export function originalGainRanges(clips) {
   return ranges;
 }
 
+/** A clip that began to move this long before its turn is still the start of that turn. */
+const MAX_LEAD = 0.35;
 /** Beyond this a jump is less noticeable than catching up; below it the clip briefly runs a little faster or slower. */
 const SEEK_DRIFT = 0.25, NUDGE_DRIFT = 0.045, SETTLED_DRIFT = 0.012, NUDGE = 0.05, STILL_DRIFT = 0.017;
 
@@ -186,7 +188,11 @@ export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPause
   const target = clip.trimIn / FPS + clamp(seconds - clip.frameIn / FPS, 0, (clip.frameOut - clip.frameIn) / FPS);
   const drift = mediaTime - target, still = { active, gain, play: false, rate: 1, correcting: false };
   // Sound needs a moment to come out after play(), so a clip starts silently that much early and is heard on its frame.
-  if (playing && !mediaSeeking && seconds < clip.frameIn / FPS && clip.frameIn / FPS - seconds <= startLead && (!mediaPaused || Math.abs(drift) <= STILL_DRIFT)) return { ...still, play: true, seekTo: null };
+  const wait = clip.frameIn / FPS - seconds;
+  if (playing && !mediaSeeking && wait > 0 && mediaPaused && wait <= startLead && Math.abs(drift) <= STILL_DRIFT) return { ...still, play: true, seekTo: null };
+  // Once it moves it stays on its way, unheard, and only slows down when it would be there too soon. Stopping it to go
+  // back to its first frame takes a jump, and that jump is still under way when its turn comes.
+  if (playing && !mediaSeeking && wait > 0 && !mediaPaused && wait <= MAX_LEAD && drift >= -STILL_DRIFT && drift < MAX_LEAD) return { ...still, play: true, seekTo: null, rate: clamp(1 - drift / Math.max(wait, 0.02), 0.25, 1) };
   if (!active || !playing) return { ...still, seekTo: !mediaSeeking && seconds < clip.frameOut / FPS && Math.abs(drift) > STILL_DRIFT ? target : null };
   if (mediaSeeking) return { ...still, play: true, seekTo: null };
   if (Math.abs(drift) > (mediaPaused ? NUDGE_DRIFT : SEEK_DRIFT)) return { ...still, play: true, seekTo: target };

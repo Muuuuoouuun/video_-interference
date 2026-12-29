@@ -10,7 +10,7 @@ export const CLIP_FULL_REGION: Readonly<Region>;
 
 /** A clip in joined timeline frames of one version, ready to play or export. */
 export interface ResolvedClip {
-  id: string; mediaId: string; kind: ClipMedia['kind']; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
+  id: string; mediaId: string; kind: ClipMedia['kind']; name: string; mediaUrl: string; hasAudio: boolean; channels?: number; /** Length of the whole file, which decides how it is played. */ mediaFrames: number;
   /** The built-in effect it plays; the browser makes that sound itself. */
   effect?: string;
   frameIn: number; frameOut: number; trimIn: number;

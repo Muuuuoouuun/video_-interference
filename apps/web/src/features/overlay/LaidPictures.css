@@ -1,0 +1,19 @@
+/* Taking hold of laid videos and images on the picture. */
+.vi-laid { position: absolute; z-index: 5; pointer-events: none; }
+/* A drawing tool in the hand draws, whatever lies under it. */
+.vi-video-surface:has(.oe-canvas-drawing) .vi-laid, .vi-hand-mode .vi-laid { display: none; }
+.vi-laid > i { position: absolute; background: var(--accent); }
+.vi-laid > i[data-guide="x"] { top: 0; bottom: 0; width: 1px; }
+.vi-laid > i[data-guide="y"] { left: 0; right: 0; height: 1px; }
+.vi-laid-box { position: absolute; box-sizing: border-box; pointer-events: auto; cursor: move; touch-action: none; }
+.vi-laid-box:hover { outline: 1px solid rgb(255 255 255 / 75%); outline-offset: -1px; }
+.vi-laid-box[data-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vi-laid-box:focus-visible { outline: 2px solid var(--accent); }
+/* One that fills the picture leaves the press on the picture to playback; only its corners are taken hold of. */
+.vi-laid-box[data-fills="true"] { pointer-events: none; }
+.vi-laid-box > b { position: absolute; width: 12px; height: 12px; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 3px; background: #fff; pointer-events: auto; }
+.vi-laid-box > b::before { content: ''; position: absolute; inset: -8px; }
+.vi-laid-box > b[data-corner="nw"] { left: 0; top: 0; cursor: nwse-resize; }
+.vi-laid-box > b[data-corner="ne"] { right: 0; top: 0; cursor: nesw-resize; }
+.vi-laid-box > b[data-corner="sw"] { left: 0; bottom: 0; cursor: nesw-resize; }
+.vi-laid-box > b[data-corner="se"] { right: 0; bottom: 0; cursor: nwse-resize; }

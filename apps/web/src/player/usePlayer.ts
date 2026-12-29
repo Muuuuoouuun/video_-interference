@@ -149,6 +149,8 @@ export function usePlayer({ version, asset, durationFrames, frame, focusFrameTok
   }, [applyPlayback, mediaState, playback, publishFrame, publishInsert, stepSequence]);
   const sampleInsert = useCallback(() => samplePlayback(true), [samplePlayback]);
   const isRunning = useCallback(() => playback.playingRequested, [playback]);
+  /** Joined second a loop turns back at. */
+  const stopAt = useCallback(() => playback.loopEnd === Infinity ? Infinity : toSequence(clock.sequence, playback.loopEnd) / FPS, [clock, playback]);
 
   const pauseVideo = useCallback(() => applyPlayback(playback.requestPause()), [applyPlayback, playback]);
   const changePlaybackRate = useCallback((rate: number) => {
@@ -317,7 +319,7 @@ export function usePlayer({ version, asset, durationFrames, frame, focusFrameTok
     setMuted, setLoopRange, setPlayError,
     /** The version frame on screen right now, without a render. */
     currentFrameRef, readPosition, pauseAndReadFrame, pauseAndReadPosition,
-    pauseVideo, togglePlayback, moveTo, seekFrame, seekPosition, changePlaybackRate, stepPlaybackRate, isRunning, sampleInsert,
+    pauseVideo, togglePlayback, moveTo, seekFrame, seekPosition, changePlaybackRate, stepPlaybackRate, isRunning, stopAt, sampleInsert,
   };
 }
 export type Player = ReturnType<typeof usePlayer>;

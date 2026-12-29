@@ -1,4 +1,4 @@
-import type { Asset, SourceRange, Version } from '../../../../packages/core/types';
+import type { Asset, Region, SourceRange, Version } from '../../../../packages/core/types';
 import type { Sequence } from '../../../../packages/core/clip-sequence.mjs';
 import type { ClipChange, ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
 import type { DraftWorkspace } from '../useDrafts';
@@ -20,6 +20,8 @@ export interface WorkspaceCommands {
   pauseAndReadPosition: () => number;
   selectClip: (id: string | null) => void;
   changeClip: (id: string, change: ClipChange) => void;
+  /** Shows a laid picture somewhere else at once, while it is moved by hand. Nothing renders and nothing is saved. */
+  showClipAt: (id: string, region: Region) => void;
   selectEdit: (key: string) => void;
   /** Room for what a feature adds in the lane and dock seats, in pixels; 0 gives it back. Without it the rows below are pushed out of sight. */
   reserveHeight: (id: string, height: number) => void;

@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, Ref, RefObject } from 'react';
+import type { Region } from '../../../../packages/core/types';
 import type { InsertState, SequenceClock } from '../../../../packages/core/sequence-clock.mjs';
 import type { TimelineMedia } from '../../../../packages/core/timeline-player.mjs';
 import { activeAt, CLIP_FULL_REGION, clipsNear, originalGain, planClipPlayback, type ResolvedClip } from '../../../../packages/core/timeline-clips.mjs';
+import { playsDecoded } from '../../../../packages/core/sound-schedule.mjs';
+import { createSoundBoard, type SoundBoard } from '../soundBoard';
 import './TimelineClips.css';
 
 /** What the workspace asks of the player while an inserted video is the clock. */
@@ -10,6 +13,8 @@ export interface ClipStage {
   /** Tells every clip where it should be now, and keeps doing so while something plays. */
   update: () => void;
   insert: (id: string) => InsertState;
+  /** Shows a laid picture in another place right away, while it is moved by hand. */
+  place: (id: string, region: Region) => void;
 }
 interface Props {
   videoRef: RefObject<TimelineMedia | null>;
@@ -17,6 +22,8 @@ interface Props {
   clock: SequenceClock;
   /** Whether the user has asked for playback; inside an insert the version's own video is paused either way. */
   isRunning: () => boolean;
+  /** Joined second playback turns back at, so nothing behind it is handed to the mixer. */
+  stopAt: () => number;
   /** An inserted video moved on. Works in a hidden tab, where frame callbacks stop. */
   onInsertTime: () => void;
   /** Every clip of the version on screen, back to front, on the joined timeline. */
@@ -51,32 +58,36 @@ function ClipElement({ clip, muted, register, onReady, onSettled, onFailed, onTi
   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
   const shared = { src: clip.mediaUrl, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: () => onFailed(clip.id), onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
   if (clip.kind === 'audio') return <audio ref={ref as RefObject<HTMLAudioElement>} {...shared}/>;
-  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture style={placeOf(clip)}/>;
+  return <video ref={ref as RefObject<HTMLVideoElement>} {...shared} playsInline disablePictureInPicture style={boxOf(clip.region)}/>;
 }
-const placeOf = ({ region }: ResolvedClip) => { const { x, y, w, h } = region ?? CLIP_FULL_REGION; return { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` }; };
+const boxOf = ({ x, y, w, h }: Region = CLIP_FULL_REGION) => ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
 /** Decoded before its time comes, so it is there with its first frame. */
 function ClipPicture({ clip, register, onFailed }: { clip: ResolvedClip; register: (id: string, element: HTMLImageElement) => () => void; onFailed: (id: string) => void }) {
   const ref = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
-  return <img ref={ref} src={clip.mediaUrl} alt="" decoding="sync" draggable={false} onError={() => onFailed(clip.id)} style={placeOf(clip)}/>;
+  return <img ref={ref} src={clip.mediaUrl} alt="" decoding="sync" draggable={false} onError={() => onFailed(clip.id)} style={boxOf(clip.region)}/>;
 }
 
 /**
  * Plays music and video clips together with the version's own video. One clock says what time it is on the joined
  * timeline: after every event and on every frame each clip is told where it should be, so play, seek, loop and speed
- * need no extra wiring. Nothing is encoded; the browser mixes the sound and stacks the picture.
+ * need no extra wiring. Nothing is encoded; the browser mixes the sound and stacks the picture. Short sounds have no
+ * element: the sound board plays them from memory, on their very sample.
  */
-export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime, clips, position, muted, style }: Props) {
+export function ClipPlayer({ videoRef, stageRef, clock, isRunning, stopAt, onInsertTime, clips, position, muted, style }: Props) {
   const stage = useRef<HTMLDivElement>(null);
   const elements = useRef(new Map<string, HTMLMediaElement>()), pictures = useRef(new Map<string, HTMLImageElement>());
   const playback = useRef(new Map<string, Playback>());
   const startSeconds = useRef(TYPICAL_START_SECONDS);
   const animation = useRef<number | null>(null);
-  const latest = useRef(clips);
-  latest.current = clips;
+  /** Short files the mixer could not read. They play from an element like long ones. */
+  const [refused, setRefused] = useState<readonly string[]>([]);
+  const { sounds, layers } = useMemo(() => { const short = (clip: ResolvedClip) => playsDecoded(clip) && !refused.includes(clip.mediaUrl); return { sounds: clips.filter(short), layers: clips.filter(clip => !short(clip)) }; }, [clips, refused]);
+  const board = useRef<SoundBoard | null>(null), latest = useRef({ clips, sounds, layers });
+  latest.current = { clips, sounds, layers };
   const [blocked, setBlocked] = useState(false);
   const [failedId, setFailedId] = useState<string | null>(null);
-  const near = clipsNear(clips, position);
+  const near = clipsNear(layers, position);
 
   const memory = useCallback((id: string) => {
     let entry = playback.current.get(id);
@@ -92,7 +103,7 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
   }, []);
 
   const insertState = useCallback((id: string): InsertState => {
-    const element = elements.current.get(id), clip = latest.current.find(item => item.id === id);
+    const element = elements.current.get(id), clip = latest.current.clips.find(item => item.id === id);
     if (playback.current.get(id)?.failed || element?.ended) return { seconds: 0, moving: false, broken: true };
     if (!element || !clip) return { seconds: 0, moving: false, broken: false };
     return { seconds: element.currentTime - clip.trimIn / 30, moving: !element.paused && !element.seeking && element.readyState >= HAVE_FUTURE_DATA, broken: false };
@@ -106,9 +117,11 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     const playing = insert ? running && (insert.moving || insert.broken) : !video.paused && !video.ended && !video.seeking && video.readyState >= HAVE_FUTURE_DATA;
     const following = insert?.moving && Math.abs(insert.seconds - clock.offset) <= FOLLOW_SECONDS;
     if (stage.current) stage.current.dataset.covering = String(Boolean(gap));
-    const level = gap ? 0 : originalGain(latest.current, seconds);
+    const level = gap ? 0 : originalGain(latest.current.clips, seconds);
     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
-    for (const clip of latest.current) {
+    // Also without any sound left: one that was removed while it is heard has to stop.
+    if (board.current) board.current.sync(latest.current.sounds, { seconds: gap && following ? gap.start / 30 + insert!.seconds : seconds, rate: video.playbackRate, playing, asked: running, until: stopAt() });
+    for (const clip of latest.current.layers) {
       const picture = pictures.current.get(clip.id);
       if (picture) { show(picture, activeAt(clip, seconds)); continue; }
       const element = elements.current.get(clip.id), entry = memory(clip.id);
@@ -139,7 +152,10 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
       }
       else if (!plan.play && !element.paused) { entry.starting = null; element.pause(); }
     }
-  }, [clock, insertState, isRunning, memory, start, videoRef]);
+  }, [clock, insertState, isRunning, memory, start, stopAt, videoRef]);
+  useEffect(() => { if (sounds.length) (board.current ??= createSoundBoard()).prepare(sounds, url => setRefused(known => known.includes(url) ? known : [...known, url])); }, [sounds]);
+  useEffect(() => { if (board.current) board.current.muted = muted; }, [muted, sounds]);
+  useEffect(() => () => { board.current?.destroy(); board.current = null; }, []);
 
   const follow = useCallback(() => {
     if (animation.current !== null) return;
@@ -151,7 +167,8 @@ export function ClipPlayer({ videoRef, stageRef, clock, isRunning, onInsertTime,
     animation.current = requestAnimationFrame(tick);
   }, [clock, isRunning, sync, videoRef]);
   const update = useCallback(() => { sync(); if (videoRef.current && !videoRef.current.paused || clock.gap && isRunning()) follow(); }, [clock, follow, isRunning, sync, videoRef]);
-  useImperativeHandle(stageRef, () => ({ update, insert: insertState }), [update, insertState]);
+  const place = useCallback((id: string, region: Region) => { const element = elements.current.get(id) ?? pictures.current.get(id); if (element) Object.assign(element.style, boxOf(region)); }, []);
+  useImperativeHandle(stageRef, () => ({ update, insert: insertState, place }), [update, insertState, place]);
 
   useEffect(() => {
     const video = videoRef.current;

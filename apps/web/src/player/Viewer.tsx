@@ -32,7 +32,7 @@ interface Props {
 /** The picture and everything that lies on it, back to front. */
 export function Viewer({ workspace, player, picture: stage, timeline, editing, drop, view, onDraw: beginDrawing, toolsHost, toolbarHost: overlayToolbarHost }: Props) {
   const { version, asset, frame, compareVersion, onToggleCompare, drawings, annotationFrame, onDrawingsChange, imageOverlay, editingLocked, editingLockLabel, annotationsReadOnly, drawingHistoryKey, onDrawingHistoryChange, onInsertDrawings, onDrawingCreate } = workspace;
-  const { videoRef, stageRef, videoEvents, clock, playing, muted, setMuted, mediaError, insertHere, position, pauseVideo, seekFrame, isRunning, sampleInsert } = player;
+  const { videoRef, stageRef, videoEvents, clock, playing, muted, setMuted, mediaError, insertHere, position, pauseVideo, seekFrame, isRunning, stopAt, sampleInsert } = player;
   const { surfaceRef, preview, overlayStyle, measureVideo, fullscreen, toggleFullscreen } = stage, { laidClips, positionLabel } = timeline, { quick, caption, captionShown, picture, pressPicture } = editing, { clipDrop, dropCut } = drop;
   const compareRef = useRef<TimelineMedia>(null);
   const comparisonFrame = compareVersion ? mapFrameBetweenVersions(version, compareVersion, frame) : null;
@@ -44,7 +44,7 @@ export function Viewer({ workspace, player, picture: stage, timeline, editing, d
     <div className={`vi-video-surface${preview.hand && preview.rect.zoom > 1 ? ' vi-hand-mode' : ''}${preview.panning ? ' vi-panning' : ''}`} ref={surfaceRef} {...preview.events}>
       <VersionVideo playerRef={videoRef} version={version} asset={asset} frame={frame} style={overlayStyle} muted={muted} label={`${versionName(version)} 영상`} hiddenEditId={captionShown ? caption?.id ?? undefined : undefined}
         {...videoEvents} onLoadedMetadata={() => { videoEvents.onLoadedMetadata(); measureVideo(); }} onClick={pressPicture}/>
-      {laidClips.length ? <ClipPlayer videoRef={videoRef} stageRef={stageRef} clock={clock} isRunning={isRunning} onInsertTime={sampleInsert} clips={laidClips} position={position} muted={muted} style={overlayStyle}/> : null}
+      {laidClips.length ? <ClipPlayer videoRef={videoRef} stageRef={stageRef} clock={clock} isRunning={isRunning} stopAt={stopAt} onInsertTime={sampleInsert} clips={laidClips} position={position} muted={muted} style={overlayStyle}/> : null}
       <OverlayEditor drawings={drawings} currentFrame={frame} fallbackFrame={annotationFrame} onFrameSelect={seekFrame} onChange={onDrawingsChange} viewport={preview.rect} enabled={!playing && !imageOverlay && !insertHere} disabledLabel={playing ? undefined : ''} blocked={Boolean(imageOverlay) || editingLocked} blockedLabel={imageOverlay ? '이미지 배치 중' : editingLockLabel ?? '피드백 저장·녹음·첨부 중'} readOnly={annotationsReadOnly} onToolSelect={beginDrawing} onPause={pauseVideo} onBackgroundClick={pressPicture} toolbarHost={overlayToolbarHost} toolsHost={toolsHost} resetKey={drawingHistoryKey ?? `${version.id}:draft`} onHistoryChange={onDrawingHistoryChange} onInsertDrawings={onInsertDrawings} onCreate={onDrawingCreate} />
       {caption && captionShown ? <CaptionLayer caption={caption} editor={quick.caption} picture={picture} style={overlayStyle} disabled={quick.disabled} onPress={quick.onEditCaption}/> : null}
       <Seats at="viewer" view={view}/>
