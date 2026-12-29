@@ -6,9 +6,9 @@ import type { ClipWorkspace } from '../useTimelineClips';
  * Keys for the selected clip. ← and → keep moving the playhead, so nudging a clip uses Alt like other editors.
  * Drawing tools listen first and stop their own keys, so ⌘Z and Delete reach clips only when no drawing uses them.
  */
-export function useClipShortcuts(clips: ClipWorkspace | undefined, { disabled, readFrame, onNudge }: { disabled: boolean; readFrame: () => number; onNudge: (id: string, frames: number) => void }) {
-  const latest = useRef({ clips, disabled, readFrame, onNudge });
-  latest.current = { clips, disabled, readFrame, onNudge };
+export function useClipShortcuts(clips: ClipWorkspace | undefined, { disabled, readPosition, onNudge }: { disabled: boolean; readPosition: () => number; onNudge: (id: string, frames: number) => void }) {
+  const latest = useRef({ clips, disabled, readPosition, onNudge });
+  latest.current = { clips, disabled, readPosition, onNudge };
   const available = Boolean(clips);
   useEffect(() => {
     if (!available) return;
@@ -21,7 +21,7 @@ export function useClipShortcuts(clips: ClipWorkspace | undefined, { disabled, r
       else if (!selectedId || event.metaKey || event.ctrlKey) return;
       else if (event.altKey) { if (key === 'arrowleft' || key === 'arrowright') action = () => current.onNudge(selectedId, (key === 'arrowright' ? 1 : -1) * (event.shiftKey ? 30 : 1)); }
       else if (event.repeat || event.shiftKey) return;
-      else if (key === 's') action = () => onSplit(selectedId, current.readFrame());
+      else if (key === 's') action = () => onSplit(selectedId, current.readPosition());
       else if (key === 'delete' || key === 'backspace') action = () => onRemove(selectedId);
       else if (key === 'escape') action = () => onSelect(null);
       if (!action) return;

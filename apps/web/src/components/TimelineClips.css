@@ -1,5 +1,6 @@
 /* Laid music and video: the picture over the version's video, bars under the filmstrip, one settings row. */
 .vi-clip-stage { position: absolute; overflow: hidden; pointer-events: none; }
+.vi-clip-stage[data-covering="true"] { background: #000; }
 .vi-clip-stage > video { position: absolute; display: block; object-fit: contain; visibility: hidden; }
 .vi-clip-unblock { position: absolute; left: 50%; bottom: 14px; z-index: 9; transform: translateX(-50%); max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border: 1px solid #414950; border-radius: 6px; background: rgb(20 24 28 / 94%); color: #eef1f3; font-size: 12px; }
 button.vi-clip-unblock { cursor: pointer; }
@@ -28,6 +29,15 @@ button.vi-clip-unblock { cursor: pointer; }
 .vi-clip:hover > i::after, .vi-clip[data-selected="true"] > i::after { opacity: .55; }
 .vi-timeline-seek-surface[data-disabled="true"] .vi-clip { cursor: default; opacity: .7; }
 
+/* Inserted videos stand in the filmstrip row itself. */
+.vi-inserts { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.vi-inserts > .vi-insert { top: 1px; bottom: 1px; gap: 4px; padding: 0 9px; border-color: var(--clip-ink); border-radius: 4px; background: var(--clip-fill); pointer-events: auto; }
+.vi-inserts > .vi-insert[data-selected="true"] { box-shadow: inset 0 0 0 2px var(--clip-ink); }
+.vi-workspace[data-timeline-simple="true"] .vi-insert > svg { display: none; }
+.vi-clip-drop-line { position: absolute; top: -4px; bottom: calc(-4px - var(--vi-clip-lanes, 0px)); z-index: 9; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.vi-clip-drop-line[data-insert="true"] { bottom: -4px; width: 4px; margin-left: -2px; border-radius: 2px; }
+.vi-time-added { margin-left: 5px; color: var(--clip-video-ink, #2f4478); font-style: normal; font-weight: 600; font-size: 11px; }
+
 /* The playhead and its time run through the lanes. */
 .vi-workspace:not([data-timeline-compact="true"]) .vi-timeline > .vi-playhead { height: calc(100% + 7px + var(--vi-clip-lanes, 0px)); }
 .vi-workspace[data-timeline-simple="true"] .vi-timeline > .vi-playhead { height: max(43px, calc(100% + 7px + var(--vi-clip-lanes, 0px))); }
@@ -43,6 +53,9 @@ button.vi-clip-unblock { cursor: pointer; }
 .vi-clip-field input[type="range"] { width: 64px; margin: 0; accent-color: var(--accent); }
 .vi-clip-field output { min-width: 32px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .vi-clip-field select { height: 26px; padding: 0 4px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface); color: var(--text); font: inherit; font-size: 11px; }
+.vi-clip-bar .vi-clip-mode { display: inline-flex; flex-shrink: 0; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
+.vi-clip-bar .vi-clip-mode > button { min-height: 26px; border: 0; border-radius: 0; }
+.vi-clip-bar .vi-clip-mode > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .vi-clip-actions { display: inline-flex; flex-shrink: 0; gap: 2px; }
 .vi-clip-bar button, .vi-clip-export > a { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; gap: 5px; min-height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-secondary); font: inherit; font-size: 12px; white-space: nowrap; text-decoration: none; cursor: pointer; }
 .vi-clip-bar button:hover:not(:disabled) { color: var(--text); background: var(--surface); border-color: var(--border-strong); }

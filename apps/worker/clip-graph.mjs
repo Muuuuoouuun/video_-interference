@@ -1,3 +1,4 @@
+import { sequencePieces } from '../../packages/core/clip-sequence.mjs';
 import { originalGainRanges } from '../../packages/core/timeline-clips.mjs';
 
 const FPS = 30;
@@ -5,6 +6,30 @@ const FPS = 30;
 export const stereo = channels => channels === 1 ? 'pan=stereo|c0=c0|c1=c0' : 'aformat=channel_layouts=stereo';
 const seconds = frames => String(frames / FPS);
 const during = range => `gte(t,${seconds(range.frameIn)})*lt(t,${seconds(range.frameOut)})`;
+
+/**
+ * Opens the finished picture and sound where videos are inserted: black and silence of the right length, which
+ * `clipGraph` then covers with the inserted videos like any other clip.
+ */
+export function openSequence(sequence, { video, audio }) {
+  const { baseFrames, frames, gaps } = sequence, filters = [];
+  if (!gaps.length) return { filters, video, audio };
+  // Every frame moves back by what is inserted in front of it; the last one before a gap is repeated into it.
+  const moved = gaps.map(gap => `+gte(N,${gap.at})*${gap.length}`).join(''), black = gaps.map(gap => during({ frameIn: gap.start, frameOut: gap.start + gap.length })).join('+');
+  filters.push(`[${video}]setpts='(N${moved})/(${FPS}*TB)',fps=${FPS}:start_time=0,tpad=stop_mode=clone:stop_duration=${seconds(frames - baseFrames + FPS)},trim=end_frame=${frames},drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='${black}'[openedv]`);
+  const samples = count => Math.round(count / FPS * 48000), pieces = sequencePieces(sequence), parts = [];
+  filters.push(`[${audio}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=${samples(baseFrames)},atrim=end_sample=${samples(baseFrames)},asplit=${pieces.length}${pieces.map((_, index) => `[scene${index}]`).join('')}`);
+  const silence = length => { const label = `silence${parts.length}`; filters.push(`anullsrc=r=48000:cl=stereo,aformat=sample_fmts=fltp,atrim=end_sample=${samples(length)}[${label}]`); parts.push(`[${label}]`); };
+  let position = 0;
+  pieces.forEach((piece, index) => {
+    if (piece.start > position) silence(piece.start - position);
+    filters.push(`[scene${index}]atrim=start_sample=${samples(piece.frameIn)}:end_sample=${samples(piece.frameOut)},asetpts=PTS-STARTPTS[sound${index}]`); parts.push(`[sound${index}]`);
+    position = piece.start + piece.frameOut - piece.frameIn;
+  });
+  if (position < frames) silence(frames - position);
+  filters.push(`${parts.join('')}concat=n=${parts.length}:v=0:a=1[openeda]`);
+  return { filters, video: 'openedv', audio: 'openeda' };
+}
 
 /**
  * FFmpeg inputs and filters that lay resolved clips (each with a local `path`) over a finished picture and sound.

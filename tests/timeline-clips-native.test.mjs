@@ -37,6 +37,14 @@ async function frames(path, numbers) {
 }
 const near = (actual, expected, tolerance, message) => assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: expected ${expected}, got ${actual}`);
 const isBlue = ([red, green, blue]) => blue > 180 && red < 60 && green < 60;
+/** Each exported frame shows exactly the given frame of a source file; neighbouring source frames differ by more than the tolerance. */
+async function samePictures(path, expected) {
+  const shown = await frames(path, expected.map(([number]) => number));
+  for (const file of new Set(expected.map(item => item[1]))) {
+    const items = expected.map((item, index) => [...item, index]).filter(item => item[1] === file), numbers = [...new Set(items.map(item => item[2]))].sort((a, b) => a - b), sources = await frames(at(`${file}.mp4`), numbers);
+    for (const [number, , source, index] of items) { const pixel = shown[index](160, 90), wanted = sources[numbers.indexOf(source)](160, 90); pixel.forEach((value, channel) => near(value, wanted[channel], 1.6, `frame ${number} shows ${file} ${source}`)); }
+  }
+}
 const videoPackets = async path => run(ffmpegPath, ['-v', 'error', '-i', path, '-map', '0:v:0', '-c', 'copy', '-f', 'streamhash', '-']);
 
 test('browser-ready files are used as uploaded; others get a local copy the browser can play', async () => {
@@ -96,3 +104,27 @@ test('clips land on the edited timeline, after cuts', async () => {
 });
 
 test.after(() => rm(work, { recursive: true, force: true }));
+
+test('inserted videos push the rest back: every frame and sound lands on its previewed place', async () => {
+  // The base counts its own frames too, so a scene that moved is told apart from one that did not.
+  await ffmpeg(['-f', 'lavfi', '-i', "nullsrc=s=320x180:r=30:d=6,format=yuv420p,geq=lum='40+mod(N*7\\,180)':cb=140:cr=120", '-f', 'lavfi', '-i', 'aevalsrc=0.2*sin(2*PI*(300+200*gte(t\\,2))*t)|0.2*sin(2*PI*(300+200*gte(t\\,2))*t):s=48000:d=6', '-c:v', 'libx264', '-crf', '4', '-pix_fmt', 'yuv420p', '-c:a', 'aac', at('count.mp4')]);
+  const picture = { kind: 'video', path: at('counter.mp4'), originalVolume: 1 }, outputPath = at('joined.mp4');
+  const result = await renderVideo({ asset, sourcePath: at('count.mp4'), ops: [], outputPath, workingDirectory: at('joined'), clips: [
+    clip({ ...picture, id: 'intro', insertAt: 0, frameIn: 0, frameOut: 15, hasAudio: false }), clip({ ...picture, id: 'a', insertAt: 60, frameIn: 75, frameOut: 105, trimIn: 10 }),
+    clip({ ...picture, id: 'b', insertAt: 60, frameIn: 105, frameOut: 120, trimIn: 40, hasAudio: false }), clip({ ...picture, id: 'end', insertAt: 180, frameIn: 240, frameOut: 260, hasAudio: false }),
+    clip({ kind: 'audio', id: 'song', path: at('song.mp3'), frameIn: 90, frameOut: 150, trimIn: 30, volume: 0.5, originalVolume: 0.5 }),
+  ] });
+  assert.equal(result.durationFrames, 260);
+  await samePictures(outputPath, [[0, 'counter', 0], [14, 'counter', 14], [15, 'count', 0], [74, 'count', 59], [75, 'counter', 10], [104, 'counter', 39], [105, 'counter', 40], [119, 'counter', 54], [120, 'count', 60], [239, 'count', 179], [240, 'counter', 0], [259, 'counter', 19]]);
+  const sound = await pcm(outputPath), quiet = (from, to, message) => { near(level(sound, 300, from, to), 0, 0.004, `${message} 300 Hz`); near(level(sound, 500, from, to), 0, 0.004, `${message} 500 Hz`); };
+  quiet(0.02, 0.48, 'under the first insert'); quiet(2.52, 3.98, 'under the inserts in the middle'); quiet(8.02, 8.64, 'behind the end');
+  near(level(sound, 300, 0.55, 2.45), 0.2, 0.01, 'scenes before the cut'); near(level(sound, 500, 5.1, 7.9), 0.2, 0.01, 'scenes behind the cut'); near(level(sound, 500, 4.05, 4.95), 0.1, 0.008, 'the original is lowered under the song');
+  near(level(sound, 300, 4.05, 7.9), 0, 0.004, 'no sound from before the cut comes back'); near(level(sound, 1500, 2.55, 2.95), 0.4, 0.02, 'the insert brings its own sound'); near(level(sound, 1500, 3.6, 4.9), 0.2, 0.02, 'music runs on over the cut');
+});
+
+test('a video inserted into an edited version waits for the edit: cuts, speed and subtitles stay where they were', async () => {
+  const outputPath = at('edited-joined.mp4'), ops = [{ id: 'op', type: 'cut', sourceRanges: [{ frameIn: 30, frameOut: 60 }], params: {} }];
+  const result = await renderVideo({ asset, sourcePath: at('count.mp4'), ops, outputPath, workingDirectory: at('edited-joined'), clips: [clip({ kind: 'video', path: at('counter.mp4'), id: 'a', insertAt: 30, frameIn: 30, frameOut: 50, hasAudio: false })] });
+  assert.equal(result.durationFrames, 170);
+  await samePictures(outputPath, [[29, 'count', 29], [30, 'counter', 0], [49, 'counter', 19], [50, 'count', 60], [169, 'count', 179]]);
+});

@@ -19,6 +19,11 @@ function sourceAtFrame(version, frame) {
   return segment.sourceIn + (frame - segment.outputIn) * (segment.sourceOut - segment.sourceIn) / (segment.outputOut - segment.outputIn);
 }
 
+/** The preserved source's frame shown at a version frame, or null outside the version. */
+export function sourceFrameOf(version, frame) {
+  return validVersion(version) ? sourceAtFrame(version, frame) : null;
+}
+
 function frameAtSource(version, source) {
   const segment = version.timelineMap.find(item => source >= item.sourceIn && source < item.sourceOut);
   if (!segment) return null;

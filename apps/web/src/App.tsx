@@ -485,7 +485,7 @@ export function App() {
       if (!response.ok) throw new Error(`생성한 파일을 읽지 못했습니다. (HTTP ${response.status})`);
       const file = new File([await response.blob()], name, { type: response.headers.get('content-type') ?? '' });
       setVertexAudioOpen(false); setVertexVideoOpen(false);
-      clips.onAddFiles([file], workspacePlaybackRef.current?.pauseAndReadFrame() ?? liveFrame.current);
+      clips.onAddFiles([file], workspacePlaybackRef.current?.pauseAndReadPosition() ?? liveFrame.current);
     } catch (error) { setError((error as Error).message); }
   }
   const onLay = data ? (url: string, name: string) => void layGenerated(url, name) : undefined;

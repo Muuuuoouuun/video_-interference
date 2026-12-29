@@ -5,13 +5,16 @@ import type { Attachment, Comment, Version } from '../../../../packages/core/typ
 import { buildTimelineDetails, layoutTimelineDetails } from '../../../../packages/core/timeline-details.mjs';
 import type { TimelineDetailItem } from '../../../../packages/core/timeline-details.mjs';
 import { AttachmentGallery } from './AttachmentGallery';
+import { endToSequence, toSequence } from '../../../../packages/core/clip-sequence.mjs';
 import { time } from '../format';
+import { axisLabels, type TimelineAxis } from '../timelineAxis';
 import './TimelineDetails.css';
 
 interface Props {
   comments: Comment[];
   versions: Version[];
   version: Version;
+  axis: TimelineAxis;
   attachments: Attachment[];
   selectedId: string | null;
   selectedRangeIndex: number;
@@ -47,7 +50,7 @@ export const TimelineDetails = memo(function TimelineDetails(props: Props) {
   </section>;
 });
 
-function DetailTracks({ comments, versions, version, attachments, selectedId, selectedRangeIndex, disabled, onSelect }: Props) {
+function DetailTracks({ comments, versions, version, axis, attachments, selectedId, selectedRangeIndex, disabled, onSelect }: Props) {
   const model = useMemo(() => buildTimelineDetails(comments, versions, version, attachments), [comments, versions, version, attachments]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [width, setWidth] = useState(0);
@@ -65,8 +68,8 @@ function DetailTracks({ comments, versions, version, attachments, selectedId, se
   }, []);
   const lanes = useMemo(() => categories.map(category => {
     const items = model.items.filter(item => item.kind === category.kind);
-    return { ...category, count: items.length, ...layoutTimelineDetails(items, version.durationFrames, width) };
-  }), [model, version.durationFrames, width]);
+    return { ...category, count: items.length, ...layoutTimelineDetails(items, axis.frames, width, item => ({ frameIn: toSequence(axis.sequence, item.frameIn), frameOut: endToSequence(axis.sequence, item.frameOut) })) };
+  }), [model, axis, width]);
   const selected = model.items.find(item => item.id === activeId && item.commentId === selectedId && (item.rangeIndex === null || item.rangeIndex === selectedRangeIndex))
     ?? model.items.find(item => item.commentId === selectedId && item.kind === 'feedback' && item.rangeIndex === selectedRangeIndex);
   const selectedComment = comments.find(comment => comment.id === selected?.commentId);
@@ -98,7 +101,7 @@ function DetailTracks({ comments, versions, version, attachments, selectedId, se
     <p className="vi-details-help">항목을 누르면 해당 시점과 오른쪽 댓글로 이동합니다.</p>
     <div className="vi-details-scroll">
       <div ref={tracksRef} className="vi-details-tracks">
-        {model.items.length ? <div className="vi-details-ruler" aria-label="상세 시간축">{[0, .25, .5, .75, 1].map(fraction => <span key={fraction} style={{ left: `${fraction * 100}%`, transform: `translateX(${fraction === 0 ? 0 : fraction === 1 ? -100 : -50}%)` }}>{time(Math.round(version.durationFrames * fraction)).split('.')[0]}</span>)}</div> : null}
+        {model.items.length ? <div className="vi-details-ruler" aria-label="상세 시간축">{axisLabels(axis).map(item => <span key={item.key} style={{ left: item.left, transform: item.transform }}>{item.text}</span>)}</div> : null}
         {lanes.filter(lane => lane.count > 0).map(({ kind, label, Icon, count, entries, rows }) => <section className="vi-details-lane" key={kind} aria-label={label}>
           <header><Icon size={13}/><strong>{label}</strong><span>{count}</span></header>
           <div className="vi-details-track" style={{ height: Math.max(1, rows) * 36 + 4 }} onKeyDown={navigateLane}>

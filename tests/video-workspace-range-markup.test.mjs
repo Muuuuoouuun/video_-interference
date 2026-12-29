@@ -253,7 +253,7 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   const clip = { id: 'clip_a', mediaId: 'song', versionId: version.id, startFrame: 300, trimIn: 0, durationFrames: 300, volume: 0.8, originalVolume: 1, fadeIn: 0, fadeOut: 0, createdAt: '2026-12-28T00:00:00Z' };
   const picture = { ...clip, id: 'clip_b', mediaId: 'broll', durationFrames: 90, region: { x: 0, y: 0, w: 1, h: 1 } };
   const media = [{ id: 'song', kind: 'audio', name: '배경.mp3', mediaUrl: '/media/song', durationFrames: 300, hasAudio: true }, { id: 'broll', kind: 'video', name: '삽입.mp4', mediaUrl: '/media/broll', durationFrames: 90, hasAudio: false, width: 1920, height: 1080 }];
-  const clips = { items: [clip, picture], media, selectedId: 'clip_a', uploading: null, render: null, renderStale: false, ...Object.fromEntries(['onSelect', 'onAddFiles', 'onCancelUpload', 'onChange', 'onRemove', 'onSplit', 'onDuplicate', 'onRender', 'onCancelRender'].map(name => [name, nothing])) };
+  const clips = { items: [clip, picture], media, selectedId: 'clip_a', uploading: null, render: null, renderStale: false, ...Object.fromEntries(['onSelect', 'onAddFiles', 'onCancelUpload', 'onChange', 'onToggleInsert', 'onRemove', 'onSplit', 'onDuplicate', 'onRender', 'onCancelRender'].map(name => [name, nothing])) };
   const html = markup({ clips });
   assert.match(html, /aria-pressed="true" aria-label="음악 클립 배경\.mp3, 00:10\.00–00:20\.00"/);
   assert.match(html, /aria-label="영상 클립 삽입\.mp4, 00:10\.00–00:13\.00"/);
@@ -264,4 +264,18 @@ test('SSR laid clips show as bars with settings, load next to the main video and
   assert.match(idle, /음악·영상 얹기/); assert.doesNotMatch(idle, /vi-clip-bar|vi-clip-lanes|vi-clip-stage/); assert.match(idle, /--vi-timeline-height:240px/);
   const compact = withLayoutStorage(key => key === 'interference.timeline-compact.v1' ? 'true' : null, () => markup({ clips }));
   assert.doesNotMatch(compact, /vi-clip-lanes/); assert.match(compact, /--vi-timeline-height:48px/); assert.equal((compact.match(/<audio\b/g) ?? []).length, 1, 'clips keep playing');
+});
+
+test('SSR an inserted video stands in the filmstrip and widens the timeline without renumbering any scene', () => {
+  const nothing = () => {};
+  const base = { mediaId: 'broll', versionId: version.id, trimIn: 0, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0, region: { x: 0, y: 0, w: 1, h: 1 }, createdAt: '2026-12-29T00:00:00Z' }, total = version.durationFrames;
+  const items = [{ ...base, id: 'clip_a', startFrame: 0, durationFrames: 90, insert: true }, { ...base, id: 'clip_b', startFrame: 0, into: 30, durationFrames: 90 }];
+  const clips = { items, media: [{ id: 'broll', kind: 'video', name: '삽입.mp4', mediaUrl: '/media/broll', durationFrames: 90, hasAudio: true, width: 1920, height: 1080 }], selectedId: 'clip_a', uploading: null, render: null, renderStale: false, ...Object.fromEntries(['onSelect', 'onAddFiles', 'onCancelUpload', 'onChange', 'onToggleInsert', 'onRemove', 'onSplit', 'onDuplicate', 'onRender', 'onCancelRender'].map(name => [name, nothing])) };
+  const html = markup({ clips, rangeActive: true, range: { in: 420, out: 450 } }), percent = frame => `${frame / (total + 90) * 100}%`;
+  assert.match(html, /class="vi-clip vi-insert"[^>]*aria-pressed="true" aria-label="끼워 넣은 영상 삽입\.mp4, 00:00\.00 \+3\.00초"/);
+  assert.match(html, new RegExp(`aria-valuemax="${total + 89}"`), 'the ruler reaches over the inserted seconds');
+  assert.match(html, /aria-label="영상 클립 삽입\.mp4, 00:00\.00 \+1\.00초–00:01\.00"/, 'a clip over the insert says how far into it');
+  assert.ok(html.includes(`class="vi-range-handle vi-range-in" style="left:${percent(510)}"`) && html.includes('aria-label="구간 시작 IN" aria-valuemin="0" aria-valuemax="449" aria-valuenow="420" aria-valuetext="00:14.00, 420 프레임"'), 'the range moves with its scene and keeps its own time');
+  assert.match(html, /aria-pressed="false"[^>]*>덮기<\/button><button type="button" aria-pressed="true"[^>]*>끼워 넣기/);
+  const settings = html.slice(html.indexOf('class="vi-clip-settings"'), html.indexOf('class="vi-clip-export"')); assert.doesNotMatch(settings, /원본 소리|화면<\/span>/, 'nothing lies under an insert'); assert.match(settings, /음량/);
 });

@@ -18,4 +18,4 @@ export interface TimelineDetails { items: TimelineDetailItem[]; unavailable: Una
 export function buildTimelineDetails(comments: readonly Comment[], versions: readonly Version[], currentVersion: Version, attachments: readonly Attachment[]): TimelineDetails;
 export interface TimelineDetailLayoutEntry { item: TimelineDetailItem; left: number; width: number; anchorLeft: number; anchorWidth: number; row: number }
 export interface TimelineDetailsLayout { entries: TimelineDetailLayoutEntry[]; rows: number }
-export function layoutTimelineDetails(items: readonly TimelineDetailItem[], durationFrames: number, width: number): TimelineDetailsLayout;
+export function layoutTimelineDetails(items: readonly TimelineDetailItem[], durationFrames: number, width: number, spanOf?: (item: TimelineDetailItem) => { frameIn: number; frameOut: number }): TimelineDetailsLayout;

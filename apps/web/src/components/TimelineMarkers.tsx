@@ -5,7 +5,9 @@ import { Brackets, Clock3, X } from 'lucide-react';
 import type { Comment, ReviewMarker } from '../../../../packages/core/types';
 import { layoutTimelineMarkers } from '../../../../packages/core/timeline-markers.mjs';
 import { feedbackCategory, FEEDBACK_CATEGORY_LABELS } from '../../../../packages/core/feedback-category.mjs';
+import { toSequence } from '../../../../packages/core/clip-sequence.mjs';
 import { time } from '../format';
+import { axisLeft, axisSpan, type TimelineAxis } from '../timelineAxis';
 import './FeedbackCategory.css';
 import './TimelineMarkers.css';
 
@@ -14,7 +16,7 @@ export interface FeedbackMarker {
   comment: Comment; rangeIndex: number; rangeCount: number;
 }
 interface Props {
-  markers: FeedbackMarker[]; durationFrames: number; selectedId: string | null;
+  markers: FeedbackMarker[]; axis: TimelineAxis; selectedId: string | null;
   disabled: boolean; onSelect: (marker: FeedbackMarker) => void;
 }
 interface PickerPlacement { left: number; top: number; width: number; maxHeight: number; choicesMaxHeight: number }
@@ -25,31 +27,29 @@ function label(marker: FeedbackMarker) { return `${kind(marker)} ${marker.number
 
 // Keep saved spans mounted independently of the draft/selected range. Exact
 // projected endpoints remain separate even when nearby number badges cluster.
-export const TimelineSavedRanges = memo(function TimelineSavedRanges({ markers, durationFrames, activeKey }: {
-  markers: FeedbackMarker[]; durationFrames: number; activeKey: string | null;
+export const TimelineSavedRanges = memo(function TimelineSavedRanges({ markers, axis, activeKey }: {
+  markers: FeedbackMarker[]; axis: TimelineAxis; activeKey: string | null;
 }) {
-  if (!(durationFrames > 0)) return null;
   return <div className="vi-saved-ranges" aria-hidden="true">
     {markers.map(marker => marker.frameOut - marker.frame > 1 && marker.key !== activeKey ? <span
       key={marker.key} className="vi-range-selection vi-saved-range" data-marker-key={marker.key} data-feedback-category={feedbackCategory(marker.comment)}
-      style={{ left: `${marker.frame / durationFrames * 100}%`, width: `${(marker.frameOut - marker.frame) / durationFrames * 100}%` }}/>
+      style={axisSpan(axis, marker.frame, marker.frameOut)}/>
       : null)}
   </div>;
 });
 
 // Re-renders only when markers change or the playhead enters/leaves one, not on every played frame.
-export const TimelineReviewMarkers = memo(function TimelineReviewMarkers({ markers, durationFrames, activeFrame, disabled, onSeek, onRemove }: {
-  markers: ReviewMarker[]; durationFrames: number; activeFrame: number | null; disabled: boolean;
+export const TimelineReviewMarkers = memo(function TimelineReviewMarkers({ markers, axis, activeFrame, disabled, onSeek, onRemove }: {
+  markers: ReviewMarker[]; axis: TimelineAxis; activeFrame: number | null; disabled: boolean;
   onSeek: (frame: number) => void; onRemove: (frame: number) => void;
 }) {
-  if (!(durationFrames > 0)) return null;
   return <>{/* Keyed by frame (unique per version) so a pending marker becoming saved keeps its element and does not replay the drop animation. */}
     {markers.map(marker => <button key={marker.frame} type="button" className={`vi-review-marker${marker.frame === activeFrame ? ' active' : ''}${marker.id.startsWith('pending:') ? ' pending' : ''}`}
-    style={{ left: `${marker.frame / durationFrames * 100}%` }} disabled={disabled} aria-label={`검수 마커 ${time(marker.frame)}로 이동`} title={`검수 마커 ${time(marker.frame)} · 클릭 이동 · 우클릭 삭제`}
+    style={{ left: axisLeft(axis, marker.frame) }} disabled={disabled} aria-label={`검수 마커 ${time(marker.frame)}로 이동`} title={`검수 마커 ${time(marker.frame)} · 클릭 이동 · 우클릭 삭제`}
     onClick={() => onSeek(marker.frame)} onContextMenu={event => { event.preventDefault(); if (!disabled) onRemove(marker.frame); }}/>)}</>;
 });
 
-export const TimelineMarkers = memo(function TimelineMarkers({ markers, durationFrames, selectedId, disabled, onSelect }: Props) {
+export const TimelineMarkers = memo(function TimelineMarkers({ markers, axis, selectedId, disabled, onSelect }: Props) {
   const railRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -57,7 +57,7 @@ export const TimelineMarkers = memo(function TimelineMarkers({ markers, duration
   const [width, setWidth] = useState(640);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [pickerPlacement, setPickerPlacement] = useState<PickerPlacement | null>(null);
-  const groups = useMemo(() => layoutTimelineMarkers(markers, durationFrames, width), [markers, durationFrames, width]);
+  const groups = useMemo(() => layoutTimelineMarkers(markers, axis.frames, width, frame => toSequence(axis.sequence, frame)), [markers, axis, width]);
   const openGroup = disabled ? undefined : groups.find(group => group.key === openKey && group.items.length > 1);
   const close = useCallback((restoreFocus = true) => {
     setOpenKey(null); setPickerPlacement(null);

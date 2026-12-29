@@ -51,12 +51,12 @@ export function buildTimelineDetails(comments, versions, currentVersion, attachm
 }
 
 /** Give short spans usable hit areas while retaining their exact temporal footprint separately. */
-export function layoutTimelineDetails(items, durationFrames, width) {
+export function layoutTimelineDetails(items, durationFrames, width, spanOf = item => item) {
   if (!items.length || !Number.isFinite(width) || width <= 0 || !Number.isFinite(durationFrames) || durationFrames <= 0) return { entries: [], rows: 0 };
   const rowEnds = [];
   const entries = [...items].sort((a, b) => a.frameIn - b.frameIn).map(item => {
-    const anchorLeft = item.frameIn / durationFrames * width;
-    const anchorWidth = (item.frameOut - item.frameIn) / durationFrames * width;
+    const span = spanOf(item), anchorLeft = span.frameIn / durationFrames * width;
+    const anchorWidth = (span.frameOut - span.frameIn) / durationFrames * width;
     const displayWidth = Math.min(width, Math.max(28, anchorWidth));
     const naturalLeft = anchorWidth < 28 ? anchorLeft - displayWidth / 2 : anchorLeft;
     const left = Math.max(0, Math.min(width - displayWidth, naturalLeft));

@@ -12,6 +12,8 @@ export function createRangePlaybackController() {
   return {
     get playingRequested() { return requested; },
     get loopEnabled() { return config.loop; },
+    /** Frame a loop turns back at, or Infinity while nothing loops. */
+    get loopEnd() { return config.loop ? config.frameOut : Infinity; },
     configure({ versionId, durationFrames, frameIn, frameOut, loop, rangeAvailable = true, locked = false }) {
       const changedVersion = config.versionId !== versionId;
       const duration = Number.isInteger(durationFrames) && durationFrames > 0 ? durationFrames : 1;

@@ -54,7 +54,7 @@ await test('clips are laid, saved as one list and combined only on request', { t
   assert.equal((await save([], 0)).status, 409, 'a second window with an old list cannot overwrite this one');
   for (const [reason, bad] of [
     ['duplicate id', [clip, clip]], ['unknown file', [{ ...clip, mediaId: 'clipmedia_none' }]], ['past the file', [{ ...clip, trimIn: 60 }]], ['past the video', [{ ...clip, startFrame: 390 }]],
-    ['too loud', [{ ...clip, volume: 2 }]], ['bad id', [{ ...clip, id: '../x' }]], ['picture box on sound', [{ ...clip, region: { x: 0, y: 0, w: 1, h: 1 } }]], ['too many', Array.from({ length: 41 }, (_, index) => ({ ...clip, id: `clip_${index}` }))], ['not a list', 'x'],
+    ['too loud', [{ ...clip, volume: 2 }]], ['bad id', [{ ...clip, id: '../x' }]], ['picture box on sound', [{ ...clip, region: { x: 0, y: 0, w: 1, h: 1 } }]], ['sound between scenes', [{ ...clip, insert: true }]], ['too many', Array.from({ length: 41 }, (_, index) => ({ ...clip, id: `clip_${index}` }))], ['not a list', 'x'],
   ]) assert.equal((await save(bad, 1)).status, 400, reason);
   assert.deepEqual((await state()).clips, [clip], 'refused lists change nothing');
 
@@ -71,13 +71,15 @@ await test('clips are laid, saved as one list and combined only on request', { t
   const broll = await send('broll.mp4', await readFile(join(storage, 'broll.mp4')));
   assert.deepEqual([broll.value.kind, broll.value.hasAudio, broll.value.width], ['video', false, 160]);
   const picture = { ...clip, id: 'clip_b', mediaId: broll.value.id, startFrame: 30, durationFrames: 60, originalVolume: 1, fadeOut: 0, region: { x: 0, y: 0, w: 1, h: 1 } };
-  assert.equal((await save([clip, picture], 1)).value.clipRevision, 2);
+  const appended = { ...picture, id: 'clip_c', startFrame: version.durationFrames, insert: true };
+  assert.equal((await save([{ ...picture, startFrame: version.durationFrames }], 1)).status, 400, 'only an insert can stand behind the last scene');
+  assert.deepEqual((await save([clip, picture, appended], 1)).value, { clips: [clip, picture, appended], clipRevision: 2 });
   assert.equal((await request('/api/clip-render', 'POST', { versionId: version.id })).value.mode, 'video');
   assert.equal((await request('/api/clip-render', 'POST', { versionId: version.id })).status, 409, 'one at a time');
   assert.equal((await save([picture, clip], 2)).status, 200, 'clips stay editable while a file is made');
   const video = await finished(); assert.equal(video.status, 'completed', video.error);
   const path = await fetched(video.mediaUrl), probe = JSON.parse((await run(ffprobePath, ['-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries', 'stream=nb_read_frames', '-of', 'json', path])));
-  assert.equal(Number(probe.streams[0].nb_read_frames), version.durationFrames);
+  assert.equal(Number(probe.streams[0].nb_read_frames), version.durationFrames + 60, 'the file is longer by the inserted video');
   assert.equal((await fetch(`${base}${sound.mediaUrl}`)).status, 404);
 
   // Cancel leaves the finished file alone, and feedback exports never carry clips.

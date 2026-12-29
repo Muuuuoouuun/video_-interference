@@ -1,17 +1,22 @@
 import type { ClipMedia, Region, TimelineClip, Version } from './types';
+import type { InsertPlace, Sequence } from './clip-sequence.mjs';
 
 export const CLIP_LIMIT: number;
 export const CLIP_MIN_FRAMES: number;
 export const CLIP_FADE_MAX_FRAMES: number;
 export const CLIP_FULL_REGION: Readonly<Region>;
 
-/** A clip in the frames of one version, ready to play or export. */
+/** A clip in joined timeline frames of one version, ready to play or export. */
 export interface ResolvedClip {
   id: string; mediaId: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
   frameIn: number; frameOut: number; trimIn: number;
   volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region;
+  /** Set for an insert: the version frame it opens the timeline in front of. */
+  insertAt?: number;
 }
-export type ClipPatch = Partial<Pick<TimelineClip, 'versionId' | 'startFrame' | 'trimIn' | 'durationFrames' | 'volume' | 'originalVolume' | 'fadeIn' | 'fadeOut' | 'region'>>;
+export type ClipPatch = Partial<Pick<TimelineClip, 'versionId' | 'startFrame' | 'trimIn' | 'durationFrames' | 'volume' | 'originalVolume' | 'fadeIn' | 'fadeOut' | 'region' | 'insert'>> & { /** null puts the clip back on a scene of the version. */ into?: number | null };
+/** A change to one clip, and for an insert the neighbour it goes next to. */
+export interface ClipChange { patch: ClipPatch; beside: InsertPlace['beside'] }
 export type ClipPlacement = Omit<TimelineClip, 'id' | 'createdAt'>;
 type VersionLength = Pick<Version, 'id' | 'durationFrames'>;
 
@@ -19,8 +24,12 @@ export function validateClip(value: Partial<ClipPlacement>, media: ClipMedia | u
 export function createClipPlacement(input: ClipPatch & { mediaId?: string }, media: ClipMedia | undefined, version: VersionLength | undefined): ClipPlacement;
 export function patchClipPlacement(clip: TimelineClip, patch: ClipPatch, media: ClipMedia | undefined, versions: Version[]): ClipPlacement;
 export function resolveClips(clips: TimelineClip[], media: ClipMedia[], versions: Version[], version: Version | undefined): ResolvedClip[];
+export function isInsert(clip: ResolvedClip): boolean;
+export function clipSequence(baseFrames: number, resolved: ResolvedClip[]): Sequence;
+export function placeClip(clips: TimelineClip[], id: string, patch: ClipPatch, beside?: InsertPlace['beside']): TimelineClip[];
+export function insertChange(clip: ResolvedClip, sequence: Sequence): ClipChange;
 export function clipSignature(versionId: string, resolved: ResolvedClip[]): string;
-export function splitClip<T extends ClipPlacement>(clip: T, resolved: ResolvedClip, versionId: string, frame: number): { left: T; right: T } | null;
+export function splitClip<T extends ClipPlacement>(clip: T, resolved: ResolvedClip, versionId: string, frame: number, sequence?: Sequence | null): { left: T; right: T } | null;
 export function clipGain(clip: ResolvedClip, seconds: number): number;
 export function originalGain(clips: ResolvedClip[], seconds: number): number;
 export function originalGainRanges(clips: ResolvedClip[]): { frameIn: number; frameOut: number; gain: number }[];
@@ -36,3 +45,5 @@ export function layoutClipLanes(clips: ResolvedClip[]): { kind: 'audio' | 'video
 export function snapFrame(frame: number, points: number[], threshold: number): number;
 export type ClipDragMode = 'move' | 'start' | 'end';
 export function dragClip(resolved: ResolvedClip, mediaFrames: number, mode: ClipDragMode, delta: number, context: { durationFrames: number; points?: number[]; threshold?: number }): ClipPatch;
+export function dragInsert(resolved: ResolvedClip, mediaFrames: number, mode: ClipDragMode, delta: number, context: { sequence: Sequence; points?: number[]; threshold?: number }): ClipChange;
+export function pointsInSequence(sequence: Sequence, frames: number[]): number[];

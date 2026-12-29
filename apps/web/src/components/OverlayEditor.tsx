@@ -50,6 +50,8 @@ interface OverlayEditorProps {
   onChange: (drawings: Drawing[]) => void;
   viewport: Viewport;
   enabled: boolean;
+  /** Why drawings are hidden while not enabled; empty says nothing. */
+  disabledLabel?: string;
   blocked?: boolean;
   readOnly?: boolean;
   blockedLabel?: string;
@@ -110,7 +112,7 @@ const SelectionHandles = memo(function SelectionHandles({ drawing, logicalHeight
   </g>;
 });
 
-export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFrame, fallbackFrame, onFrameSelect, onChange, viewport, enabled, blocked = false, readOnly = false, blockedLabel = '이미지 배치 중', onPause, onToolSelect, onBackgroundClick, toolbarHost, toolsHost, resetKey, onHistoryChange, onInsertDrawings, onCreate }: OverlayEditorProps) {
+export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFrame, fallbackFrame, onFrameSelect, onChange, viewport, enabled, disabledLabel = '재생 중 · 위치 메모 숨김', blocked = false, readOnly = false, blockedLabel = '이미지 배치 중', onPause, onToolSelect, onBackgroundClick, toolbarHost, toolsHost, resetKey, onHistoryChange, onInsertDrawings, onCreate }: OverlayEditorProps) {
   const ownerId = `oe-${useId().replace(/:/g, '')}`;
   const svgRef = useRef<SVGSVGElement>(null);
   const [tool, setTool] = useState<Tool>('select');
@@ -641,7 +643,7 @@ export const OverlayEditor = memo(function OverlayEditor({ drawings, currentFram
     {onInsertDrawings && multipleFrames ? <p className="oe-insert-frame-warning">여러 장면의 그림입니다. 선택한 장면만 복사한 새 요청에서 영상에 넣어 주세요.</p> : null}
     {frameGroups.length > 0 || historyFrameHint !== null ? sceneNavigation : null}
     {/* Shortcut lists live in the footer bar; only contextual guidance stays here. */}
-    {(() => { const guidance = blocked ? blockedLabel : !enabled ? '재생 중 · 위치 메모 숨김' : selected ? '드래그로 이동 · 핸들로 크기 조절 · 방향키로 1px 이동' : onInsertDrawings && drawings.length ? '위치 메모 · 영상에 넣으려면 삽입 요청 후 승인' : ''; return guidance || notice ? <div className="oe-editor-status"><span>{guidance}</span><span role="status">{notice}</span></div> : null; })()}
+    {(() => { const guidance = blocked ? blockedLabel : !enabled ? disabledLabel : selected ? '드래그로 이동 · 핸들로 크기 조절 · 방향키로 1px 이동' : onInsertDrawings && drawings.length ? '위치 메모 · 영상에 넣으려면 삽입 요청 후 승인' : ''; return guidance || notice ? <div className="oe-editor-status"><span>{guidance}</span><span role="status">{notice}</span></div> : null; })()}
   </div>;
 
   return <>

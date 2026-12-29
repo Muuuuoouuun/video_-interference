@@ -1,11 +1,13 @@
-import { mapFrameBetweenVersions, nextSurvivingFrame } from './comment-projection.mjs';
+import { mapFrameBetweenVersions, nextSurvivingFrame, sourceFrameOf } from './comment-projection.mjs';
+import { anchorInSequence, anchorToSequence, buildSequence, insertPlace, toSequence } from './clip-sequence.mjs';
 
 /**
  * Music and video laid over a version. Clips are a live layer: the browser plays them next to the version's own
  * video, so placing, moving or trimming one never encodes anything. Only an explicit MP4 export bakes them in, and
  * both sides read the same resolved list from here, so the file matches what was previewed.
  *
- * Placement is canonical 30 fps and half-open. `trimIn` counts frames into the clip's own media.
+ * A clip lies over the version, or with `insert` it opens the version at `startFrame` and pushes everything behind it
+ * back. Placement is canonical 30 fps and half-open. `trimIn` counts frames into the clip's own media.
  */
 const FPS = 30;
 export const CLIP_LIMIT = 40;
@@ -15,18 +17,23 @@ export const CLIP_FULL_REGION = Object.freeze({ x: 0, y: 0, w: 1, h: 1 });
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const invalid = message => Object.assign(new Error(message), { status: 400 });
-const EDITABLE = ['versionId', 'startFrame', 'trimIn', 'durationFrames', 'volume', 'originalVolume', 'fadeIn', 'fadeOut', 'region'];
+const EDITABLE = ['versionId', 'startFrame', 'trimIn', 'durationFrames', 'volume', 'originalVolume', 'fadeIn', 'fadeOut', 'region', 'insert', 'into'];
+/** Longest stretch of inserted video a clip can start in. */
+const INTO_MAX_FRAMES = CLIP_LIMIT * 600 * FPS;
 
 /** Checks a complete placement and returns only known fields. Throws a readable 400 error. */
 export function validateClip(value, media, version) {
   if (!media) throw invalid('얹을 음악이나 영상 파일을 찾지 못했습니다.');
   if (!version) throw invalid('클립을 얹을 버전을 찾지 못했습니다.');
-  const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region } = value;
-  if (!Number.isInteger(startFrame) || startFrame < 0 || startFrame >= version.durationFrames) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
+  const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, insert = false } = value, into = value.into ?? null;
+  if (typeof insert !== 'boolean' || insert && media.kind !== 'video') throw invalid('끼워 넣기는 영상 클립에서만 할 수 있습니다.');
+  if (into !== null && (insert || !Number.isInteger(into) || into < 0 || into > INTO_MAX_FRAMES)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
+  // The end of the version is a place only for inserts and for clips that start over one inserted there.
+  if (!Number.isInteger(startFrame) || startFrame < 0 || startFrame > version.durationFrames - (insert || into !== null ? 0 : 1)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
   if (!Number.isInteger(trimIn) || trimIn < 0 || !Number.isInteger(durationFrames) || durationFrames < Math.min(CLIP_MIN_FRAMES, media.durationFrames) || trimIn + durationFrames > media.durationFrames) throw invalid('클립에서 쓸 구간이 파일 길이를 벗어났습니다.');
   for (const [name, gain] of [['클립', volume], ['원본', originalVolume]]) if (!Number.isFinite(gain) || gain < 0 || gain > 1) throw invalid(`${name} 음량은 0~100% 사이로 지정해 주세요.`);
   for (const fade of [fadeIn, fadeOut]) if (!Number.isInteger(fade) || fade < 0 || fade > CLIP_FADE_MAX_FRAMES) throw invalid('페이드는 0~10초 사이로 지정해 주세요.');
-  const clean = { mediaId: media.id, versionId: version.id, startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut };
+  const clean = { mediaId: media.id, versionId: version.id, startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, ...(insert ? { insert } : {}), ...(into === null ? {} : { into }) };
   if (media.kind !== 'video') {
     if (region !== undefined) throw invalid('화면 위치는 영상 클립에서만 지정할 수 있습니다.');
     return clean;
@@ -54,40 +61,83 @@ export function patchClipPlacement(clip, patch, media, versions) {
   return validateClip({ ...clip, ...patch }, media, versions.find(item => item.id === (patch.versionId ?? clip.versionId) && item.status === 'ready'));
 }
 
-/** Where a clip starts on `version`. It follows its scene; if that scene was cut it starts at the next one left. */
-function clipStart(clip, versions, version) {
-  if (clip.versionId === version.id) return clip.startFrame < version.durationFrames ? clip.startFrame : null;
+/** Where a clip's anchor is on `version`. It follows its scene; if that scene was cut it moves to the next one left. */
+function clipAnchor(clip, versions, version) {
+  if (clip.versionId === version.id) return clip.startFrame <= version.durationFrames ? clip.startFrame : null;
   const authored = versions.find(item => item.id === clip.versionId);
-  return mapFrameBetweenVersions(authored, version, clip.startFrame) ?? nextSurvivingFrame(authored, version, clip.startFrame);
+  if (authored && clip.startFrame === authored.durationFrames) return version.durationFrames;
+  // An inserted video is its own scene, so it stays even when everything behind it was cut.
+  return mapFrameBetweenVersions(authored, version, clip.startFrame) ?? nextSurvivingFrame(authored, version, clip.startFrame) ?? (clip.insert ? version.durationFrames : null);
 }
 
 /**
- * The clips as they play on one version, back to front. Length is kept when a version was cut or sped up, so music
- * does not jump; only the end of the video shortens a clip.
+ * The clips as they play on one version, back to front, in frames of the joined timeline. Length is kept when a
+ * version was cut or sped up, so music does not jump; only the end of the video shortens a clip.
  */
 export function resolveClips(clips, media, versions, version) {
   if (!version) return [];
   const files = new Map(media.map(item => [item.id, item]));
-  return clips.flatMap(clip => {
-    const file = files.get(clip.mediaId), frameIn = file ? clipStart(clip, versions, version) : null;
-    if (frameIn === null) return [];
-    const frameOut = Math.min(version.durationFrames, frameIn + clip.durationFrames);
-    return [{ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut, trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region } : {}) }];
+  const placed = clips.flatMap((clip, index) => {
+    const file = files.get(clip.mediaId), at = file ? clipAnchor(clip, versions, version) : null;
+    return at === null ? [] : [{ clip, file, at, index }];
   });
+  // Inserts in one cut keep the order of their scenes, then the order they have in the list.
+  const scene = ({ clip }) => sourceFrameOf(versions.find(item => item.id === clip.versionId), clip.startFrame) ?? Infinity;
+  const inserts = placed.filter(item => item.clip.insert).map(item => ({ ...item, scene: scene(item) }))
+    .sort((a, b) => a.at - b.at || (a.scene === b.scene ? 0 : a.scene - b.scene) || a.index - b.index);
+  const sequence = buildSequence(version.durationFrames, inserts.map(({ clip, at }) => ({ id: clip.id, at, length: clip.durationFrames })));
+  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region } : {}), ...extra });
+  return [
+    // An insert is the picture at that time, so it fills the frame and lies under every other clip.
+    ...inserts.map((item, index) => resolved(item, sequence.gaps[index].start, { insertAt: item.at, originalVolume: 1, region: { ...CLIP_FULL_REGION } })),
+    ...placed.filter(item => !item.clip.insert).map(item => resolved(item, anchorToSequence(sequence, item.at, item.clip.into ?? null))).filter(clip => clip.frameIn < sequence.frames),
+  ];
+}
+
+export const isInsert = clip => clip.insertAt !== undefined;
+
+/** The joined timeline that resolved clips play on. */
+export function clipSequence(baseFrames, resolved) {
+  return buildSequence(baseFrames, resolved.filter(isInsert).map(clip => ({ id: clip.id, at: clip.insertAt, length: clip.frameOut - clip.frameIn })));
+}
+
+/**
+ * Applies a change to one clip of the list. `beside` puts an insert directly before or after another one in the same
+ * cut: it takes over that neighbour's anchor, and its place in the list decides the order.
+ */
+export function placeClip(clips, id, patch, beside = null) {
+  const clip = clips.find(item => item.id === id), next = { ...clip, ...patch };
+  const rest = clips.filter(item => item.id !== id), neighbour = beside ? rest.findIndex(item => item.id === beside.id) : -1;
+  if (neighbour < 0) return clips.map(item => item === clip ? next : item);
+  next.versionId = rest[neighbour].versionId; next.startFrame = rest[neighbour].startFrame;
+  rest.splice(neighbour + (beside.side === 'after' ? 1 : 0), 0, next);
+  return rest;
+}
+
+/** The change that turns a laid video into an insert at the same spot, or an insert into a video laid over it. */
+export function insertChange(clip, sequence) {
+  if (!isInsert(clip)) { const { startFrame, beside } = insertPlace(sequence, clip.frameIn); return { patch: { insert: true, into: null, startFrame }, beside }; }
+  // With other inserts behind it in the same cut, those close up to where it was and it lies over them.
+  const front = sequence.gaps.find(gap => gap.at === clip.insertAt).start, over = sequence.gaps.findLast(gap => gap.at === clip.insertAt).id !== clip.id;
+  const startFrame = clip.insertAt < sequence.baseFrames || over ? clip.insertAt : Math.max(0, sequence.baseFrames - (clip.frameOut - clip.frameIn));
+  return { patch: { insert: false, into: over ? clip.frameIn - front : null, startFrame }, beside: null };
 }
 
 /** Identifies one audible and visible result, so an exported file can be recognized as out of date. */
 export function clipSignature(versionId, resolved) {
-  return JSON.stringify([versionId, ...resolved.map(clip => [clip.mediaId, clip.frameIn, clip.frameOut, clip.trimIn, clip.volume, clip.originalVolume, clip.fadeIn, clip.fadeOut, clip.region ? [clip.region.x, clip.region.y, clip.region.w, clip.region.h] : 0])]);
+  return JSON.stringify([versionId, ...resolved.map(clip => [clip.mediaId, clip.frameIn, clip.frameOut, clip.trimIn, clip.volume, clip.originalVolume, clip.fadeIn, clip.fadeOut, clip.region ? [clip.region.x, clip.region.y, clip.region.w, clip.region.h] : 0, ...(isInsert(clip) ? ['insert'] : [])])]);
 }
 
-/** Splits at a frame of the version the clip was resolved on. Fades stay at the outer ends. */
-export function splitClip(clip, resolved, versionId, frame) {
+/** Splits at a joined frame of the version the clip was resolved on. Fades stay at the outer ends. */
+export function splitClip(clip, resolved, versionId, frame, sequence = null) {
   const offset = frame - resolved.frameIn;
   if (!Number.isInteger(offset) || offset < CLIP_MIN_FRAMES || clip.durationFrames - offset < CLIP_MIN_FRAMES || frame >= resolved.frameOut) return null;
+  // Both halves of an insert stay in the same cut; the list order puts them one after the other.
+  const { into: _, ...rest } = clip, anchor = sequence ? anchorInSequence(sequence, frame) : { startFrame: frame, into: null };
+  const start = isInsert(resolved) ? {} : { versionId, startFrame: anchor.startFrame, ...(anchor.into === null ? {} : { into: anchor.into }) };
   return {
     left: { ...clip, durationFrames: offset, fadeOut: 0 },
-    right: { ...clip, versionId, startFrame: frame, trimIn: clip.trimIn + offset, durationFrames: clip.durationFrames - offset, fadeIn: 0 },
+    right: { ...rest, ...start, trimIn: clip.trimIn + offset, durationFrames: clip.durationFrames - offset, fadeIn: 0 },
   };
 }
 
@@ -214,3 +264,24 @@ export function dragClip(resolved, mediaFrames, mode, delta, { durationFrames, p
   const frameOut = clamp(Math.round(snapFrame(resolved.frameOut + delta, points, threshold)), Math.min(highest, resolved.frameIn + minimum), highest);
   return { durationFrames: frameOut - resolved.frameIn };
 }
+
+/**
+ * A drag on an inserted video. `sequence` is the joined timeline without it and `points` are frames on that timeline.
+ * Moving picks the cut under its front edge; trimming the front keeps the cut and closes up behind it.
+ */
+export function dragInsert(resolved, mediaFrames, mode, delta, { sequence, points = [], threshold = 0 }) {
+  const length = resolved.frameOut - resolved.frameIn, minimum = Math.min(CLIP_MIN_FRAMES, mediaFrames);
+  if (mode === 'move') {
+    const { startFrame, beside } = insertPlace(sequence, clamp(Math.round(snapFrame(resolved.frameIn + delta, points, threshold)), 0, sequence.frames));
+    return { patch: { startFrame }, beside };
+  }
+  if (mode === 'start') {
+    const moved = clamp(Math.round(delta), -resolved.trimIn, Math.max(0, length - minimum));
+    return { patch: { trimIn: resolved.trimIn + moved, durationFrames: length - moved }, beside: null };
+  }
+  const highest = mediaFrames - resolved.trimIn;
+  return { patch: { durationFrames: clamp(length + Math.round(delta), Math.min(minimum, highest), highest) }, beside: null };
+}
+
+/** Points on the version, such as markers, where the joined timeline shows them. */
+export const pointsInSequence = (sequence, frames) => frames.map(frame => toSequence(sequence, frame));

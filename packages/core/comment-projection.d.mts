@@ -20,3 +20,4 @@ export function projectComment(comment: Pick<Comment, 'versionId' | 'frameIn' | 
 export function mapFrameBetweenVersions(from: Version | undefined, to: Version, frame: number): number | null;
 /** For media laid over the timeline: a cut-away point moves to the next surviving scene. */
 export function nextSurvivingFrame(from: Version | undefined, to: Version, frame: number): number | null;
+export function sourceFrameOf(version: Version | undefined, frame: number): number | null;

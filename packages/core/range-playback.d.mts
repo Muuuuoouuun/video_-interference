@@ -4,6 +4,7 @@ export interface RangePlaybackConfiguration { versionId: string; durationFrames:
 export interface RangePlaybackController {
   readonly playingRequested: boolean;
   readonly loopEnabled: boolean;
+  readonly loopEnd: number;
   configure(config: RangePlaybackConfiguration): PlaybackCommand | null;
   requestPlay(media: PlaybackMediaState): PlaybackCommand;
   requestPause(): PlaybackCommand;

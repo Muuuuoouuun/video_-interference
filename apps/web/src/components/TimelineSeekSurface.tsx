@@ -1,17 +1,20 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react';
 import { seekFrameAtPointer, timelineSeekKey } from '../../../../packages/core/timeline-seek.mjs';
-import { time } from '../format';
+import type { axisLabels } from '../timelineAxis';
 import './TimelineSeekSurface.css';
 
-interface Props { compact?: boolean; children: ReactNode; durationFrames: number; frame: number; disabled: boolean; onSeek: (frame: number) => void }
+/** Everything here is in joined timeline frames; `label` turns one into the time to show. */
+interface Props { compact?: boolean; children: ReactNode; durationFrames: number; frame: number; disabled: boolean; labels: ReturnType<typeof axisLabels>; label: (frame: number) => string; onSeek: (frame: number) => void }
 interface SeekDrag { pointerId: number; target: HTMLDivElement; bounds: DOMRect; latestX: number; lastFrame: number | null }
 interface Preview { frame: number; x: number; labelX: number }
+/** Half the widest hover label, so it stays inside the timeline at both ends. */
+const LABEL_REACH = 58;
 const interactive = 'button, input, textarea, select, a, summary, [contenteditable], [data-timeline-interactive], [role="button"], [role="dialog"], [role="separator"], [role="slider"]:not([data-timeline-seek-control])';
 const isControl = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest(interactive));
 
 /** Hover and scrub updates are local; the app receives only distinct requested frames. */
-export function TimelineSeekSurface({ compact = false, children, durationFrames, frame, disabled, onSeek }: Props) {
+export function TimelineSeekSurface({ compact = false, children, durationFrames, frame, disabled, labels, label, onSeek }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const rulerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<SeekDrag | null>(null);
@@ -39,7 +42,7 @@ export function TimelineSeekSurface({ compact = false, children, durationFrames,
     const next = seekFrameAtPointer(clientX, bounds.left, bounds.width, actions.durationFrames);
     if (next === null) return;
     const x = next / actions.durationFrames * bounds.width;
-    const labelX = Math.max(Math.min(48, bounds.width / 2), Math.min(bounds.width - 48, x));
+    const labelX = Math.max(Math.min(LABEL_REACH, bounds.width / 2), Math.min(bounds.width - LABEL_REACH, x));
     setPreview(previous => previous?.frame === next && previous.x === x && previous.labelX === labelX ? previous : { frame: next, x, labelX });
     if (drag && drag.lastFrame !== next) { drag.lastFrame = next; actions.onSeek(next); }
   }, []);
@@ -135,11 +138,11 @@ export function TimelineSeekSurface({ compact = false, children, durationFrames,
     onPointerOver={event => { if (!dragRef.current && isControl(event.target)) { clearPending(); setPreview(null); } }}
     onPointerLeave={() => { if (!dragRef.current) { clearPending(); setPreview(null); } }}>
     <div className="vi-timeline-ruler" ref={rulerRef} role="slider" data-timeline-seek-control tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-label="재생 위치" aria-orientation="horizontal"
-      aria-valuemin={0} aria-valuemax={Math.max(0, durationFrames - 1)} aria-valuenow={frame} aria-valuetext={time(frame)} onKeyDown={seekWithKey}
+      aria-valuemin={0} aria-valuemax={Math.max(0, durationFrames - 1)} aria-valuenow={frame} aria-valuetext={label(frame)} onKeyDown={seekWithKey}
       title="클릭·드래그로 이동 · ← → 프레임 · Shift: 1초 · Home / End: 처음 / 끝 · PageUp / Down: 5초">
-      {[0, .25, .5, .75, 1].map(fraction => <span aria-hidden="true" key={fraction} style={{ left: `${fraction * 100}%`, transform: `translateX(${fraction === 0 ? 0 : fraction === 1 ? -100 : -50}%)` }}>{time(Math.round(durationFrames * fraction)).split('.')[0]}</span>)}
+      {labels.map(item => <span aria-hidden="true" key={item.key} style={{ left: item.left, transform: item.transform }}>{item.text}</span>)}
     </div>
     {children}
-    {preview && !disabled ? <div className="vi-timeline-hover" aria-hidden="true"><span className="vi-timeline-hover-line" style={{ left: preview.x }}/><span className="vi-timeline-hover-time" style={{ left: preview.labelX }}>{time(preview.frame)}</span></div> : null}
+    {preview && !disabled ? <div className="vi-timeline-hover" aria-hidden="true"><span className="vi-timeline-hover-line" style={{ left: preview.x }}/><span className="vi-timeline-hover-time" style={{ left: preview.labelX }}>{label(preview.frame)}</span></div> : null}
   </div>;
 }

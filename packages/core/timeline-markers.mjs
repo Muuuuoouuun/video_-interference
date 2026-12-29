@@ -2,10 +2,10 @@ const GAP = 6;
 
 // Group overlapping hit areas, not timestamps: resizing the workspace may
 // change the groups, but never the saved frame or the sidebar numbering.
-export function layoutTimelineMarkers(markers, durationFrames, width) {
+export function layoutTimelineMarkers(markers, durationFrames, width, positionOf = frame => frame) {
   if (!markers.length || !(width > 0) || !(durationFrames > 0)) return [];
   const sorted = [...markers].sort((a, b) => a.frame - b.frame);
-  const position = frame => Math.max(0, Math.min(width, frame / durationFrames * width));
+  const position = frame => Math.max(0, Math.min(width, positionOf(frame) / durationFrames * width));
   const measure = (start, end, digits) => {
     const count = end - start + 1;
     const badgeWidth = count === 1 ? Math.max(32, 18 + digits * 7)

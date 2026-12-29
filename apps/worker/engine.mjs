@@ -5,7 +5,8 @@ import { mkdir, writeFile, access, stat, rename } from 'node:fs/promises';
 import { join, dirname, delimiter } from 'node:path';
 import { drawingsSvg, assertStaticDrawingFrames } from './drawings.mjs';
 import { sceneScoreFilter } from './scene-scores.mjs';
-import { clipGraph } from './clip-graph.mjs';
+import { clipSequence } from '../../packages/core/timeline-clips.mjs';
+import { clipGraph, openSequence } from './clip-graph.mjs';
 
 export const FPS = 30;
 
@@ -256,7 +257,8 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   checkCancellation(signal);
   await mkdir(workingDirectory, { recursive: true });
   const timelineMap = compileTimeline(asset.durationFrames, ops);
-  const durationFrames = timelineMap.at(-1).outputOut;
+  // Inserted videos make the combined export longer than the version itself.
+  const sequence = clipSequence(timelineMap.at(-1).outputOut, clips), durationFrames = sequence.frames;
   const audioOffsetSeconds = !asset.hasAudio ? 0 : Number.isFinite(asset.audioOffsetSeconds) ? asset.audioOffsetSeconds : audioOffsetFromInfo(await probe(sourcePath, { signal }));
   checkCancellation(signal);
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
@@ -303,8 +305,9 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
   let sound = 'outa';
   // Clips are only passed for an explicit combined export; a version's own render never contains them.
   if (clips.length) {
-    const graph = clipGraph(clips, { asset, durationFrames, firstInput: nextInput, video: label, audio: sound });
-    args.push(...graph.args); filter.push(...graph.filters); label = graph.video; sound = graph.audio;
+    const opened = openSequence(sequence, { video: label, audio: sound });
+    const graph = clipGraph(clips, { asset, durationFrames, firstInput: nextInput, video: opened.video, audio: opened.audio });
+    args.push(...graph.args); filter.push(...opened.filters, ...graph.filters); label = graph.video; sound = graph.audio;
   }
   const filterPath = join(workingDirectory, 'filters.txt');
   await writeFile(filterPath, filter.join(';\n'));
