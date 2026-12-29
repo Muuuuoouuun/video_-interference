@@ -89,16 +89,16 @@ parts, then everything is joined without encoding (`setts` puts each picture bac
 - Half as many parts as cores run side by side, at most six, and fewer for pictures larger than 1080p. `partsAtOnce`
   overrides that; `node scripts/benchmark-movie.mjs --video <file> --at-once 2,4,6` compares values on a computer.
 - A version may have 300 scenes (`SEGMENT_LIMIT`). FFmpeg looks through all filters at every step, so the sound of many
-  scenes is split in groups: 300 scenes of a ten-minute talk took 32 s before and 3.8 s now, with identical samples.
+  scenes is split in groups: 300 scenes of a ten-minute talk took 33 s before and 3.7 s now, with identical samples.
 
 Measured on 2026-12-29 in a 4-core Linux container (1080p, 24 s, two cuts, one speed change, three captions; old and new
 code taken in turns):
 
 | Export | Before | After |
 | --- | --- | --- |
-| First | 9.7 s | 9.9–10.0 s |
-| After changing one caption | 9.4–9.8 s | 3.5 s |
-| After one more cut | 8.8–9.1 s | 3.3–3.6 s |
+| First | 7.1–7.2 s | 7.4–7.6 s |
+| After changing one caption | 6.9–7.0 s | 2.8–2.9 s |
+| After one more cut | 6.6–6.9 s | 2.7–2.8 s |
 
 ## Still extraction and request reliability
 
