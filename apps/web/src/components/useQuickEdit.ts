@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Asset, DraftEdit, EditChange, EditInput, SourceRange, Version } from '../../../../packages/core/types';
 import { mapToSource, timelineJoints, type TimelineJoint } from '../../../../packages/core/live-version.mjs';
 import { editBars, jointEdit, layoutEditLanes, restoreJoint, stretchBeside, trimJoint, type JointEdge } from '../../../../packages/core/edit-timeline.mjs';
-import { shortcutKey } from '../../../../packages/core/shortcut-key.mjs';
+import { useActions } from '../actions/registry';
 import { CAPTION_FRAMES } from '../editLabels';
 import type { DraftWorkspace } from '../useDrafts';
 import { useVideoScan } from '../useVideoScan';
@@ -142,26 +142,18 @@ export function useQuickEdit({ drafts, history, version, asset, frame, range, co
   return quick;
 }
 
-/** Drawing tools and a selected clip listen first and stop their own keys. */
+/** Drawing tools and a selected clip are asked first and take their own keys. */
 function useShortcuts(quick: QuickEdit, ofComment: boolean) {
-  const latest = useRef({ quick, ofComment });
-  latest.current = { quick, ofComment };
-  const handle = useCallback((event: KeyboardEvent) => {
-    const { quick, ofComment } = latest.current, target = event.target as HTMLElement | null;
-    if (event.defaultPrevented || target?.closest?.('input, textarea, select, audio, video, [contenteditable], dialog, [role="dialog"]')) return;
-    const key = shortcutKey(event), modifier = event.metaKey || event.ctrlKey, { selected, range, disabled } = quick;
-    let action: (() => void) | undefined;
-    if (modifier && !event.altKey) action = key === 'z' ? event.shiftKey ? quick.onRedo : quick.onUndo : key === 'y' && !event.shiftKey ? quick.onRedo : undefined;
-    else if (modifier || event.altKey || event.shiftKey || event.repeat) return;
-    else if (key === 'escape') action = quick.pauses.open ? quick.pauses.onClose : selected || quick.caption.open ? quick.caption.onClose : undefined;
-    else if (disabled) return;
-    else if (key === 'q') action = quick.onCutBefore;
-    else if (key === 'w') action = quick.onCutAfter;
-    else if (key === 't') action = quick.onCaption;
-    else if (key === 'enter' && quick.pauses.open && !target?.closest?.('button')) action = quick.pauses.onCut;
-    else if (key === 'delete' || key === 'backspace') action = selected ? () => quick.place && selected.sourceRanges.length > 1 ? quick.onRestore(selected, quick.place) : quick.onRemove(selected) : range && !ofComment ? quick.onCut : undefined;
-    if (!action) return;
-    event.preventDefault(); action();
-  }, []);
-  useEffect(() => { window.addEventListener('keydown', handle); return () => window.removeEventListener('keydown', handle); }, [handle]);
+  const { selected, range, disabled, pauses } = quick, free = () => !disabled;
+  useActions('edit', [
+    { id: 'edit.undo', group: 'edit', label: '편집 되돌리기', row: '편집 되돌리기 / 다시 실행 (그림보다 뒤)', keys: ['mod+z'], repeat: true, when: () => Boolean(quick.onUndo), run: () => quick.onUndo?.() },
+    { id: 'edit.redo', group: 'edit', label: '편집 다시 실행', row: '편집 되돌리기 / 다시 실행 (그림보다 뒤)', keys: ['mod+shift+z', 'mod+y'], repeat: true, when: () => Boolean(quick.onRedo), run: () => quick.onRedo?.() },
+    { id: 'edit.close', group: 'edit', label: '열어 둔 편집 도구 닫기 · 선택 해제', keys: ['escape'], when: () => pauses.open || Boolean(selected || quick.caption.open), run: () => pauses.open ? pauses.onClose() : quick.caption.onClose() },
+    { id: 'edit.cutBefore', group: 'edit', label: '재생 위치 앞 자르기', keys: ['q'], when: free, run: quick.onCutBefore },
+    { id: 'edit.cutAfter', group: 'edit', label: '재생 위치 뒤 자르기', keys: ['w'], when: free, run: quick.onCutAfter },
+    { id: 'edit.caption', group: 'edit', label: '재생 위치에 자막 넣기 / 고치기', keys: ['t'], when: free, run: quick.onCaption },
+    { id: 'edit.cutPauses', group: 'edit', label: '찾은 무음 자르기', keys: ['enter'], when: () => free() && pauses.open, run: () => pauses.onCut() },
+    { id: 'edit.remove', group: 'edit', label: '정한 구간 삭제 · 선택한 편집 지우기 · 이음매에서 장면 되살리기', keys: ['delete', 'backspace'], when: () => free() && Boolean(selected || range && !ofComment),
+      run: () => !selected ? quick.onCut() : quick.place && selected.sourceRanges.length > 1 ? quick.onRestore(selected, quick.place) : quick.onRemove(selected) },
+  ]);
 }

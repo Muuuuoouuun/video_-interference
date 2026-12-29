@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Ellipsis, PencilLine, Plus, Trash2 } from 'lucide-react';
 import type { Version } from '../../../../packages/core/types';
 import { isSameVersion } from '../../../../packages/core/drafts.mjs';
-import { shortcutKey } from '../../../../packages/core/shortcut-key.mjs';
+import { useActions } from '../actions/registry';
 import { versionName } from '../editLabels';
 import { time } from '../format';
 import { HeaderMenu } from '../ui/HeaderMenu';
@@ -16,22 +16,13 @@ interface Props {
   onOpen: (version: Version) => void;
 }
 
+const TAB_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
 /** The original and every take side by side. Switching renders nothing and stays at the same scene, so takes compare quickly. */
 export function DraftTabs({ drafts, version, disabled, onOpen }: Props) {
   const { list, draft } = drafts, tabs = useRef<HTMLDivElement>(null), [renaming, setRenaming] = useState<string | null>(null);
-  const latest = useRef({ list, disabled, onOpen });
-  latest.current = { list, disabled, onOpen };
   useEffect(() => { tabs.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [version.draftId ?? version.id, list.length]);
-  useEffect(() => {
-    const handle = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null, { list, disabled, onOpen } = latest.current;
-      if (disabled || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || target?.closest?.('input, textarea, select, audio, video, [contenteditable], dialog, [role="dialog"]')) return;
-      const key = shortcutKey(event), item = /^[1-9]$/.test(key) ? list[Number(key) - 1] : undefined;
-      if (item) { event.preventDefault(); onOpen(item); }
-    };
-    window.addEventListener('keydown', handle);
-    return () => window.removeEventListener('keydown', handle);
-  }, []);
+  useActions('app', TAB_KEYS.map((key, index) => ({ id: `draft.show${key}`, group: 'edit', label: list[index] ? `${versionName(list[index])} 보기` : `${key}번째 시안 보기`, row: '시안 탭 바꾸기 (같은 장면에서 이어 보기)', keys: [key], when: () => !disabled && Boolean(list[index]), run: () => onOpen(list[index]) })));
   const rename = (id: string, label: string) => {
     setRenaming(null);
     if (label.trim() && label.trim() !== drafts.drafts.find(item => item.id === id)?.label) void drafts.onPatch(id, { label: label.trim() });

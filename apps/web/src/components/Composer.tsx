@@ -11,6 +11,7 @@ import { COMPOSER_DRAFT_KEY, decodeComposerDraft, encodeComposerDraft, type Comp
 import { AttachmentGallery } from './AttachmentGallery';
 import { SubmitTextarea } from './SubmitTextarea';
 import { FeedbackCategoryChips } from './FeedbackCategory';
+import { usePlayhead, type Playhead } from '../workspace/playhead';
 import './Composer.css';
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 const PLACEHOLDERS: Record<FeedbackCategory | 'note', string> = {
@@ -22,7 +23,11 @@ const PLACEHOLDERS: Record<FeedbackCategory | 'note', string> = {
 };
 export interface RequestAnchor { in: number; out: number; contextFrame?: number; drawings?: Drawing[] }
 export interface RequestOptions { kind: 'request' | 'note'; category?: FeedbackCategory; interpretNow: boolean; sceneDescription?: string }
-interface Props { range: { in: number; out: number }; currentFrame:number; drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
+interface Props { range: { in: number; out: number };
+  playhead: Playhead;
+  /** The scene the text belongs to while saved feedback is on screen; otherwise it is wherever the playhead is. */
+  heldFrame: number | null;
+  drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
 function readStoredDraft(versionId?: string, durationFrames?: number): ComposerDraft | null {
   if (!versionId) return null;
   try { return decodeComposerDraft(window.localStorage.getItem(COMPOSER_DRAFT_KEY), versionId, durationFrames); } catch { return null; }
@@ -30,7 +35,8 @@ function readStoredDraft(versionId?: string, durationFrames?: number): ComposerD
 function writeStoredDraft(raw: string | null) {
   try { if (raw) window.localStorage.setItem(COMPOSER_DRAFT_KEY, raw); else window.localStorage.removeItem(COMPOSER_DRAFT_KEY); } catch { /* Drafts still work in memory without storage. */ }
 }
-export function Composer({ range, currentFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
+export function Composer({ range, playhead, heldFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
+  const playedFrame = usePlayhead(playhead, at => at.frame), currentFrame = heldFrame ?? playedFrame;
   // A typed draft survives reloads and crashes. Recovery is offered, never applied silently, so the anchor stays explicit.
   const [recovery, setRecovery] = useState<ComposerDraft | null>(() => readStoredDraft(draftVersionId, durationFrames));
   const lastStoredDraft = useRef<string | null | undefined>(null);
