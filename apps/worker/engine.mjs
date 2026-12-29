@@ -7,15 +7,21 @@ import { CAPTION_FONT, CAPTION_REGION, captionLayout, captionSvg } from '../../p
 import { clipSequence } from '../../packages/core/timeline-clips.mjs';
 import { mapToOutput, mapToSource } from '../../packages/core/live-version.mjs';
 import { clipGraph, openSequence, shownDuring } from './clip-graph.mjs';
+import { placeClipImage } from './clip-images.mjs';
 import { checkCancellation, ffmpegPath, ffprobePath, probe, resolveMediaBinary, run, shutdownMediaProcesses } from './media-process.mjs';
-import { MOVIE_ENCODER, MOVIE_SOUND, writeMovie } from './movie.mjs';
+import { MOVIE_ENCODER, writeMovie } from './movie.mjs';
+import { MOVIE_SOUND } from './movie-sound.mjs';
+import { JoinError } from './mp4-join.mjs';
 
 export { ffmpegPath, ffprobePath, mapToOutput, mapToSource, probe, resolveMediaBinary, run, shutdownMediaProcesses };
 export const FPS = 30;
 
-const X264_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'];
-/** Review proxy only (renders keep their own settings). superfast imports ~1.4x faster than veryfast at equal or better SSIM, with larger files. */
-export const proxyPreset = X264_PRESETS.includes(process.env.VI_PROXY_PRESET) ? process.env.VI_PROXY_PRESET : 'superfast';
+const X264_PRESETS = ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'], preset = process.env.VI_PROXY_PRESET;
+/**
+ * The copy made at import is encoded like a finished movie, so an export takes everything from it that nobody edited.
+ * With a preset chosen by hand it is only for looking at, and exports encode every picture themselves.
+ */
+export const COPY_ENCODER = X264_PRESETS.includes(preset) ? ['-c:v', 'libx264', '-preset', preset, '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15'] : MOVIE_ENCODER;
 
 function streamStartSeconds(stream) {
   if (stream?.start_time !== undefined && Number.isFinite(Number(stream.start_time))) return Number(stream.start_time);
@@ -49,7 +55,7 @@ export async function ingest(sourcePath, previewPath, thumbnailPath, { sceneScor
   const hasAudio = info.streams.some(stream => stream.codec_type === 'audio');
   const audioOffsetSeconds = audioOffsetFromInfo(info);
   const normalize = "setpts=PTS-STARTPTS,fps=30,scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1";
-  const args = ['-y', '-hide_banner', '-loglevel', 'error', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), '-i', sourcePath, ...(sceneScoresPath ? ['-filter_complex', `[0:v:0]${normalize},split=2[proxy][scenes];[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`, '-map', '[proxy]'] : ['-map', '0:v:0', '-vf', normalize]), '-map', '0:a:0?', '-c:v', 'libx264', '-preset', proxyPreset, '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart'];
+  const args = ['-y', '-hide_banner', '-loglevel', 'error', ...(onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), '-i', sourcePath, ...(sceneScoresPath ? ['-filter_complex', `[0:v:0]${normalize},split=2[proxy][scenes];[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`, '-map', '[proxy]'] : ['-map', '0:v:0', '-vf', normalize]), '-map', '0:a:0?', ...COPY_ENCODER, '-movflags', '+faststart'];
   if (hasAudio) args.push('-af', `${alignedAudio(audioOffsetSeconds)},apad`, '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-shortest');
   // Trust the decoder's actual end of video, not the container's reported
   // duration: some MOV/FFmpeg combinations report only the last frame PTS,
@@ -191,7 +197,7 @@ async function batchGraphic(asset, group, directory) {
  * export; originals that can only be read from their start, and versions whose scene changes are measured on the way,
  * are written in one run.
  */
-export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], sceneScoresPath, partsAtOnce, onProgress, signal }) {
+export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], sceneScoresPath, partsAtOnce, onProgress, signal }) {
   checkCancellation(signal);
   await mkdir(workingDirectory, { recursive: true });
   const timelineMap = compileTimeline(asset.durationFrames, ops);
@@ -218,13 +224,17 @@ export async function renderVideo({ asset, sourcePath, ops, outputPath, thumbnai
     graphics.push(await batchGraphic(asset, group, graphicCacheDirectory));
   }
   const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
+  clips = await Promise.all(clips.map(async clip => clip.kind === 'image' ? { ...clip, picture: await placeClipImage(clip, asset, graphicCacheDirectory) } : clip));
   const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
   let written = null;
   if (!sceneScoresPath) {
     const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
     const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
-    try { written = await writeMovie({ ...plan, sound, directory: partsDirectory, mostAtOnce: partsAtOnce }); if (written) await checkLength(plan); }
-    catch (error) {
+    const write = async copy => { const result = await writeMovie({ ...plan, copy, sound, directory: partsDirectory, mostAtOnce: partsAtOnce }); if (result) await checkLength(plan); return result; };
+    try {
+      // The copy may come from another version of the encoder. Then its groups do not join with new ones.
+      written = await write(copyPath).catch(error => { if (copyPath && error instanceof JoinError) return write(); throw error; });
+    } catch (error) {
       checkCancellation(signal);
       process.stderr.write(`나눠 만들기를 건너뛰고 한 번에 만듭니다: ${error.message}\n`); written = null;
     }

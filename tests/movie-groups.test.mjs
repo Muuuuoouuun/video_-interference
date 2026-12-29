@@ -46,6 +46,11 @@ test('an untouched video is one piece, and an edit costs only the groups it touc
   const cuts = Array.from({ length: 200 }, (_, index) => [index * 80 + 21, index * 80 + 44]), { pieces } = plan(18_000, [op('cut', cuts)]); assert.ok(encoded(pieces) <= 200 * 28); assert.ok(pieces.filter(piece => !piece.copy).length <= 200);
 });
 
+test('what is read for a part never spans a long cut', () => {
+  const { pieces } = plan(18_000, [op('cut', [[1007, 9011]])]), parts = pieces.filter(piece => !piece.copy); assert.deepEqual(parts.map(part => part.frames), [2, 4]);
+  for (const factor of [0.25, 1.3, 4]) for (const part of plan(18_000, [op('speed', [[1000, 9000]], { factor })]).pieces) if (part.scenes) assert.ok(part.scenes.at(-1).to - part.scenes[0].from <= 2 * PART_FRAMES, `${factor}: ${part.scenes.at(-1).to - part.scenes[0].from}`);
+});
+
 test('under something that covers the whole video the parts keep to the grid of the original', () => {
   const whole = plan(3000, [], { graphics: [[0, 3000]] }).pieces; assert.equal(whole.length, 13); assert.ok(whole.every(piece => !piece.copy));
   const content = pieces => pieces.map(piece => JSON.stringify(piece.scenes)), moved = plan(3000, [op('cut', [[1000, 1040]])], { graphics: [[0, 2960]] }).pieces;

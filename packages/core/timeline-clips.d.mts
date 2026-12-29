@@ -2,13 +2,17 @@ import type { ClipMedia, Region, TimelineClip, Version } from './types';
 import type { InsertPlace, Sequence } from './clip-sequence.mjs';
 
 export const CLIP_LIMIT: number;
+export const IMAGE_FRAMES: number;
+export const IMAGE_PLACED_FRAMES: number;
 export const CLIP_MIN_FRAMES: number;
 export const CLIP_FADE_MAX_FRAMES: number;
 export const CLIP_FULL_REGION: Readonly<Region>;
 
 /** A clip in joined timeline frames of one version, ready to play or export. */
 export interface ResolvedClip {
-  id: string; mediaId: string; kind: 'audio' | 'video'; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
+  id: string; mediaId: string; kind: ClipMedia['kind']; name: string; mediaUrl: string; hasAudio: boolean; channels?: number;
+  /** The built-in effect it plays; the browser makes that sound itself. */
+  effect?: string;
   frameIn: number; frameOut: number; trimIn: number;
   volume: number; originalVolume: number; fadeIn: number; fadeOut: number; region?: Region;
   /** Set for an insert: the version frame it opens the timeline in front of. */

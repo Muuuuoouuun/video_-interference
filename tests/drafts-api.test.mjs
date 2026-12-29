@@ -27,7 +27,7 @@ await test('drafts play, step back and forth, and export exactly what was played
   let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill('SIGKILL'); done(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
   for (let attempt = 0; ; attempt++) {
-    if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log}`);
+    if (child.exitCode !== null || attempt === 600) throw new Error(`worker failed: ${log}`);
     try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* starting */ }
     await pause(100);
   }

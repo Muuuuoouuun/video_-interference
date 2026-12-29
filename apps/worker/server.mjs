@@ -8,7 +8,8 @@ import { dirname, join, resolve, extname, basename, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './store.mjs';
 import { readJsonBody as bodyJson } from './request-body.mjs';
-import { ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
+import { COPY_ENCODER, ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
+import { MOVIE_ENCODER } from './movie.mjs';
 import { interpret, interpretLocal, interpreterMode } from './interpreter.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
@@ -24,7 +25,7 @@ import { FEEDBACK_CATEGORIES } from '../../packages/core/feedback-category.mjs';
 import { IMAGE_ATTACHMENT_LIMIT, VOICE_MAX_BYTES, VOICE_MAX_SECONDS } from '../../packages/core/comment-attachments.mjs';
 import { transcribeVoice, transcriptionConfig } from './transcription.mjs';
 import { writeZip } from './zip.mjs';
-import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia } from './timeline-clips.mjs';
+import { CLIP_MAX_BYTES, mixClipAudio, prepareClipMedia, prepareEffect } from './timeline-clips.mjs';
 import { CLIP_LIMIT, clipSignature, resolveClips, validateClip } from '../../packages/core/timeline-clips.mjs';
 import { createDraftEditor } from './drafts.mjs';
 import { versionPicture } from './version-picture.mjs';
@@ -145,7 +146,7 @@ async function importAsset(sourcePath, name, { signal, onProgress } = {}) {
     const version = { id: versionId, assetId, number: 1, parentVersionId: null, durationFrames: info.durationFrames, mediaUrl: asset.mediaUrl, thumbnailUrl: asset.thumbnailUrl, opIds: [], appliedOpIds: [], timelineMap, createdAt: now(), status: 'ready', label: '원본' };
     data.state = { project: { id: uid('project'), name: name.replace(/\.[^.]+$/, ''), activeVersionId: versionId, createdAt: now() }, asset, versions: [version], comments: [], ops: [], jobs: [], attachments: [], markers: [], drafts: [], clipMedia: [], clips: [], clipRender: null };
     data.files[assetId] = { sourcePath, previewPath, path: sourcePath, mimeType: 'application/octet-stream', name };
-    data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${data.state.project.name}.mp4` };
+    data.files[previewId] = { path: previewPath, mimeType: 'video/mp4', name: `${data.state.project.name}.mp4`, encoder: COPY_ENCODER.join(' ') };
     data.files[thumbId] = { path: thumbPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
     data.snapshots[versionId] = [];
     save(); published = true; return { asset, version };
@@ -274,17 +275,23 @@ async function addClipMedia(req, res, name, workspace) {
  * Saves the whole clip list. Every edit, including undo, is one list the client computed with the shared rules, so
  * there is one place that validates. The revision keeps a second window from silently overwriting the first.
  */
-function saveClips(input, workspace) {
+async function saveClips(input, workspace) {
   if (!input || !Array.isArray(input.clips) || !Number.isInteger(input.revision)) throw fail('클립 목록 형식이 유효하지 않습니다.');
-  if (input.revision !== (workspace.clipRevision ?? 0)) throw fail('다른 창에서 클립이 바뀌었습니다. 최신 상태를 불러왔으니 다시 편집해 주세요.', 409);
   if (input.clips.length > CLIP_LIMIT) throw fail(`클립은 최대 ${CLIP_LIMIT}개까지 얹을 수 있습니다.`);
+  // Built-in effects need no upload: the first clip that uses one brings it into the project.
+  const effects = new Set(input.clips.map(item => item?.mediaId).filter(id => typeof id === 'string' && id.startsWith('effect_') && !workspace.clipMedia?.some(media => media.id === id)));
+  const added = (await Promise.all([...effects].map(id => prepareEffect(id, join(storageRoot, 'media'))))).filter(Boolean);
+  assertWorkspace(workspace);
+  if (input.revision !== (workspace.clipRevision ?? 0)) throw fail('다른 창에서 클립이 바뀌었습니다. 최신 상태를 불러왔으니 다시 편집해 주세요.', 409);
+  const media = [...workspace.clipMedia ?? [], ...added.map(item => item.media).filter(({ id }) => !workspace.clipMedia?.some(known => known.id === id))];
   const ids = new Set();
   const clips = input.clips.map(item => {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^clip_[\w-]{1,80}$/.test(item.id) || ids.has(item.id) || typeof item.createdAt !== 'string' || !Number.isFinite(Date.parse(item.createdAt))) throw fail('클립 형식이 유효하지 않습니다.');
     ids.add(item.id);
-    return { id: item.id, ...validateClip(item, workspace.clipMedia?.find(media => media.id === item.mediaId), readyVersion(workspace, item.versionId)), createdAt: item.createdAt };
+    return { id: item.id, ...validateClip(item, media.find(file => file.id === item.mediaId), readyVersion(workspace, item.versionId)), createdAt: item.createdAt };
   });
-  workspace.clips = clips; workspace.clipRevision = input.revision + 1; save();
+  for (const { media: file, path } of added) data.files[file.id] = { path, mimeType: file.mimeType, name: `${file.name}.wav` };
+  workspace.clipMedia = media; workspace.clips = clips; workspace.clipRevision = input.revision + 1; save();
   return { clips, clipRevision: workspace.clipRevision };
 }
 
@@ -301,17 +308,20 @@ function createClipRender(input, workspace) {
   const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
-  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind === 'video') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind !== 'audio') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
   const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
+  // A copy from before exports could use it, or one with settings of its own, is only for looking at.
+  const copy = data.files[workspace.asset.mediaUrl.split('/').at(-1)], copyPath = copy?.encoder === MOVIE_ENCODER.join(' ') ? copy.path : undefined;
   if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
   workspace.clipRender = record; save();
   const task = (async () => {
     const options = { asset: workspace.asset, clips, outputPath, signal: controller.signal, onProgress: progress => { record.progress = Math.round(progress * 100); } };
     try {
-      if (record.mode === 'audio') await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
-      // Drafts and picture clips are rendered from the preserved source and this version's operations, never from a re-encode.
-      else await renderVideo({ ...options, sourcePath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
+      // With a copy that exports can use, the pictures are taken from it and the sound is mixed from the preserved original.
+      if (record.mode === 'audio' && !copyPath) await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
+      // Whatever is edited is rendered from the preserved source and this version's operations, never from a re-encode.
+      else await renderVideo({ ...options, sourcePath, copyPath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
       controller.signal.throwIfAborted();
       data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
       Object.assign(record, { status: 'completed', progress: 100, mediaUrl: `/media/${id}`, completedAt: now() });
@@ -847,7 +857,7 @@ async function handleRequest(req, res) {
       const { input, workspace } = await projectBody(req);
       await drafts.patchDraft(workspace, draftMatch[1], input, () => assertWorkspace(workspace)); return json(res, 200, publicState());
     }
-    if (req.method === 'PUT' && path === '/api/clips') { const { input, workspace } = await projectBody(req); return json(res, 200, saveClips(input, workspace)); }
+    if (req.method === 'PUT' && path === '/api/clips') { const { input, workspace } = await projectBody(req); return json(res, 200, await saveClips(input, workspace)); }
     if (path === '/api/clip-render' && req.method === 'GET') { requireProject(); return json(res, 200, data.state.clipRender ?? null); }
     if (path === '/api/clip-render' && req.method === 'POST') { const { input, workspace } = await projectBody(req); return json(res, 202, createClipRender(input, workspace)); }
     if (path === '/api/clip-render' && req.method === 'DELETE') {

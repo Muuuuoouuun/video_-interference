@@ -25,7 +25,7 @@ await test('an AI reads the project and hands in drafts through the command, the
     const stop = () => new Promise(done => { if (child.exitCode !== null) return done(); child.once('exit', done); child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 3000).unref(); });
     t.after(stop);
     for (let attempt = 0; ; attempt++) {
-      if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log.stdout}${log.stderr}`);
+      if (child.exitCode !== null || attempt === 600) throw new Error(`worker failed: ${log.stdout}${log.stderr}`);
       try { if ((await fetch(`${base}/api/health`)).ok) return stop; } catch { /* starting */ }
       await pause(100);
     }

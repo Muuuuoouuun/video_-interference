@@ -1,7 +1,9 @@
-import { rename, rm } from 'node:fs/promises';
+import { access, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FPS, ffmpegPath, probe, run } from './engine.mjs';
 import { clipGraph, stereo } from './clip-graph.mjs';
+import { IMAGE_MAX_BYTES, prepareClipImage } from './clip-images.mjs';
+import { effectFile, effectMedia } from '../../packages/core/sound-effects.mjs';
 
 const fail = message => Object.assign(new Error(message), { status: 400 });
 export const CLIP_MAX_BYTES = 2_000_000_000;
@@ -23,12 +25,14 @@ function playsDirectly({ format, video, audio }) {
  * decoding only takes a moment, seeking is sample accurate, and the sound is not compressed a second time.
  */
 export async function prepareClipMedia({ uploadPath, directory, id, signal }) {
+  const image = (await stat(uploadPath)).size <= IMAGE_MAX_BYTES ? await prepareClipImage({ uploadPath, directory, id, signal }) : null;
+  if (image) return image;
   let info;
   try { info = await probe(uploadPath, { signal }); }
-  catch (error) { if (signal?.aborted) throw error; throw fail('이 파일은 읽을 수 없습니다. 음악이나 영상 파일인지 확인해 주세요.'); }
+  catch (error) { if (signal?.aborted) throw error; throw fail('이 파일은 읽을 수 없습니다. 음악·영상·이미지 파일인지 확인해 주세요.'); }
   const video = info.streams.find(stream => stream.codec_type === 'video' && !stream.disposition?.attached_pic && stream.width && stream.height);
   const audio = info.streams.find(stream => stream.codec_type === 'audio');
-  if (!video && !audio) throw fail('재생할 수 있는 음악이나 영상 파일이 필요합니다.');
+  if (!video && !audio) throw fail('재생할 수 있는 음악·영상·이미지 파일이 필요합니다.');
   const kind = video ? 'video' : 'audio';
   const seconds = Number(video?.duration || info.format.duration || audio?.duration), limit = video ? VIDEO_MAX_SECONDS : AUDIO_MAX_SECONDS;
   if (Number.isFinite(seconds) && seconds > limit + 1) throw fail(video ? '얹을 영상은 10분 이하여야 합니다.' : '얹을 음악은 30분 이하여야 합니다.');
@@ -54,6 +58,17 @@ function describe(path, kind, info, prepared) {
   if (!Number.isFinite(durationFrames) || durationFrames < 1) throw fail('길이를 확인할 수 없는 파일입니다. 다른 형식으로 저장해서 다시 얹어 주세요.');
   const mimeType = video ? 'video/mp4' : prepared === 'converted' || audio.codec_name === 'pcm_s16le' ? 'audio/wav' : 'audio/mp4';
   return { path, kind, mimeType, durationFrames, hasAudio: Boolean(audio), ...(audio ? { channels: audio.channels } : {}), prepared, ...(video ? { width: video.width, height: video.height } : {}) };
+}
+
+/** Files of built-in effects are named after this. A new way of making the sounds gets a new number. */
+const EFFECTS_VERSION = 1;
+/** A built-in effect as a clip file. It is made from its id the first time it is used; null for an id nobody knows. */
+export async function prepareEffect(mediaId, directory) {
+  const media = String(mediaId).startsWith('effect_') ? effectMedia(String(mediaId).slice(7)) : null;
+  if (!media) return null;
+  const path = join(directory, `${media.id}_v${EFFECTS_VERSION}.wav`);
+  try { await access(path); } catch { const partial = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`; await writeFile(partial, effectFile(media.effect)); await rename(partial, path); }
+  return { media, path };
 }
 
 /** Sound-only clips: the version's encoded picture is copied unchanged, so this takes seconds instead of a render. */

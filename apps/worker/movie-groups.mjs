@@ -35,7 +35,8 @@ export function movieGroups(timelineMap, sequence, { sourceFrames, graphics = []
         part = null; frame += whole; continue;
       }
       const here = Math.floor(shown / PART_FRAMES);
-      if (!part || part.frames === PART_FRAMES || here !== cell && part.frames >= WORTH) pieces.push(part = { start, frameIn: frame, frames: 0, scenes: [] });
+      // Everything between the first and the last picture of a part is read, so scenes from far apart do not share one.
+      if (!part || part.frames === PART_FRAMES || here !== cell && (part.frames >= WORTH || Math.abs(shown - part.scenes[0].from) >= PART_FRAMES)) pieces.push(part = { start, frameIn: frame, frames: 0, scenes: [] });
       copy = null; cell = here; part.frames++; frame++;
       const scene = part.scenes.at(-1);
       if (scene?.segment === segment) { scene.frames++; scene.to = shown + 1; }

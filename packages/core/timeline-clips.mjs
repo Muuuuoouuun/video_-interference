@@ -2,7 +2,7 @@ import { mapFrameBetweenVersions, nextSurvivingFrame, sourceFrameOf } from './co
 import { anchorInSequence, anchorToSequence, buildSequence, insertPlace, toSequence } from './clip-sequence.mjs';
 
 /**
- * Music and video laid over a version. Clips are a live layer: the browser plays them next to the version's own
+ * Music, sound effects, images and video laid over a version. Clips are a live layer: the browser plays them next to the version's own
  * video, so placing, moving or trimming one never encodes anything. Only an explicit MP4 export bakes them in, and
  * both sides read the same resolved list from here, so the file matches what was previewed.
  *
@@ -10,7 +10,11 @@ import { anchorInSequence, anchorToSequence, buildSequence, insertPlace, toSeque
  * back. Placement is canonical 30 fps and half-open. `trimIn` counts frames into the clip's own media.
  */
 const FPS = 30;
-export const CLIP_LIMIT = 40;
+export const CLIP_LIMIT = 200;
+/** An image has no length of its own. It can be shown for as long as the longest video. */
+export const IMAGE_FRAMES = 600 * FPS;
+/** How long an image is shown when nobody says otherwise. */
+export const IMAGE_PLACED_FRAMES = 4 * FPS;
 export const CLIP_MIN_FRAMES = 3;
 export const CLIP_FADE_MAX_FRAMES = 300;
 export const CLIP_FULL_REGION = Object.freeze({ x: 0, y: 0, w: 1, h: 1 });
@@ -23,9 +27,9 @@ const INTO_MAX_FRAMES = CLIP_LIMIT * 600 * FPS;
 
 /** Checks a complete placement and returns only known fields. Throws a readable 400 error. */
 export function validateClip(value, media, version) {
-  if (!media) throw invalid('얹을 음악이나 영상 파일을 찾지 못했습니다.');
+  if (!media) throw invalid('얹을 파일을 찾지 못했습니다.');
   if (!version) throw invalid('클립을 얹을 버전을 찾지 못했습니다.');
-  const { startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, insert = false } = value, into = value.into ?? null;
+  const { startFrame, durationFrames, volume, originalVolume, fadeIn, fadeOut, region, insert = false } = value, into = value.into ?? null, trimIn = media.kind === 'image' ? 0 : value.trimIn;
   if (typeof insert !== 'boolean' || insert && media.kind !== 'video') throw invalid('끼워 넣기는 영상 클립에서만 할 수 있습니다.');
   if (into !== null && (insert || !Number.isInteger(into) || into < 0 || into > INTO_MAX_FRAMES)) throw invalid('클립 시작 위치가 영상 범위를 벗어났습니다.');
   // The end of the version is a place only for inserts and for clips that start over one inserted there.
@@ -34,8 +38,8 @@ export function validateClip(value, media, version) {
   for (const [name, gain] of [['클립', volume], ['원본', originalVolume]]) if (!Number.isFinite(gain) || gain < 0 || gain > 1) throw invalid(`${name} 음량은 0~100% 사이로 지정해 주세요.`);
   for (const fade of [fadeIn, fadeOut]) if (!Number.isInteger(fade) || fade < 0 || fade > CLIP_FADE_MAX_FRAMES) throw invalid('페이드는 0~10초 사이로 지정해 주세요.');
   const clean = { mediaId: media.id, versionId: version.id, startFrame, trimIn, durationFrames, volume, originalVolume, fadeIn, fadeOut, ...(insert ? { insert } : {}), ...(into === null ? {} : { into }) };
-  if (media.kind !== 'video') {
-    if (region !== undefined) throw invalid('화면 위치는 영상 클립에서만 지정할 수 있습니다.');
+  if (media.kind === 'audio') {
+    if (region !== undefined) throw invalid('화면 위치는 영상과 이미지에서만 지정할 수 있습니다.');
     return clean;
   }
   if (!region || typeof region !== 'object' || Object.keys(region).some(key => !['x', 'y', 'w', 'h'].includes(key)) || ![region.x, region.y, region.w, region.h].every(Number.isFinite) || region.x < 0 || region.y < 0 || region.w < 0.05 || region.h < 0.05 || region.x + region.w > 1 + 1e-9 || region.y + region.h > 1 + 1e-9) throw invalid('클립 화면 위치는 영상 안에서 5% 이상이어야 합니다.');
@@ -44,13 +48,13 @@ export function validateClip(value, media, version) {
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
-/** A new clip plays the whole file from the playhead at full level unless the caller says otherwise. */
+/** A new clip plays the whole file from the playhead at full level unless the caller says otherwise; an image stays for some seconds. */
 export function createClipPlacement(input, media, version) {
   if (!plainObject(input) || Object.keys(input).some(key => key !== 'mediaId' && !EDITABLE.includes(key))) throw invalid('클립 형식이 유효하지 않습니다.');
   const trimIn = input.trimIn ?? 0;
   return validateClip({
-    trimIn, durationFrames: media ? media.durationFrames - trimIn : 0, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0,
-    ...(media?.kind === 'video' ? { region: { ...CLIP_FULL_REGION } } : {}), ...input,
+    trimIn, durationFrames: !media ? 0 : media.kind === 'image' ? IMAGE_PLACED_FRAMES : media.durationFrames - trimIn, volume: 1, originalVolume: 1, fadeIn: 0, fadeOut: 0,
+    ...(media && media.kind !== 'audio' ? { region: { ...CLIP_FULL_REGION } } : {}), ...input,
   }, media, version);
 }
 
@@ -86,7 +90,7 @@ export function resolveClips(clips, media, versions, version) {
   const inserts = placed.filter(item => item.clip.insert).map(item => ({ ...item, scene: scene(item) }))
     .sort((a, b) => a.at - b.at || (a.scene === b.scene ? 0 : a.scene - b.scene) || a.index - b.index);
   const sequence = buildSequence(version.durationFrames, inserts.map(({ clip, at }) => ({ id: clip.id, at, length: clip.durationFrames })));
-  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'video' ? { region: clip.region } : {}), ...extra });
+  const resolved = ({ clip, file }, frameIn, extra) => ({ id: clip.id, mediaId: file.id, kind: file.kind, name: file.name, mediaUrl: file.mediaUrl, hasAudio: file.hasAudio, channels: file.channels, frameIn, frameOut: Math.min(sequence.frames, frameIn + clip.durationFrames), trimIn: clip.trimIn, volume: clip.volume, originalVolume: clip.originalVolume, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, ...(file.kind === 'audio' ? {} : { region: clip.region }), ...(file.effect ? { effect: file.effect } : {}), ...extra });
   return [
     // An insert is the picture at that time, so it fills the frame and lies under every other clip.
     ...inserts.map((item, index) => resolved(item, sequence.gaps[index].start, { insertAt: item.at, originalVolume: 1, region: { ...CLIP_FULL_REGION } })),
@@ -137,7 +141,7 @@ export function splitClip(clip, resolved, versionId, frame, sequence = null) {
   const start = isInsert(resolved) ? {} : { versionId, startFrame: anchor.startFrame, ...(anchor.into === null ? {} : { into: anchor.into }) };
   return {
     left: { ...clip, durationFrames: offset, fadeOut: 0 },
-    right: { ...rest, ...start, trimIn: clip.trimIn + offset, durationFrames: clip.durationFrames - offset, fadeIn: 0 },
+    right: { ...rest, ...start, trimIn: resolved.kind === 'image' ? 0 : clip.trimIn + offset, durationFrames: clip.durationFrames - offset, fadeIn: 0 },
   };
 }
 
@@ -221,12 +225,12 @@ export function regionPlacement(region, aspect = 1) {
   return { position: CLIP_POSITIONS.slice(1).reduce((best, name) => distance(name) < distance(best) ? name : best), size };
 }
 
-/** Rows for the timeline: video above sound, and clips that overlap in time never share a row. */
+/** Rows for the timeline: pictures above sound, and clips that overlap in time never share a row. */
 export function layoutClipLanes(clips) {
   const lanes = [];
   for (const kind of ['video', 'audio']) {
     const rows = [];
-    for (const clip of clips.filter(item => item.kind === kind).sort((a, b) => a.frameIn - b.frameIn || a.frameOut - b.frameOut)) {
+    for (const clip of clips.filter(item => (item.kind === 'audio') === (kind === 'audio')).sort((a, b) => a.frameIn - b.frameIn || a.frameOut - b.frameOut)) {
       const row = rows.find(items => items.at(-1).frameOut <= clip.frameIn);
       if (row) row.push(clip); else rows.push([clip]);
     }
@@ -256,9 +260,10 @@ export function dragClip(resolved, mediaFrames, mode, delta, { durationFrames, p
     return { startFrame: clamp(Math.round(snapped), 0, durationFrames - 1) };
   }
   if (mode === 'start') {
-    const lowest = Math.max(0, resolved.frameIn - resolved.trimIn), highest = resolved.frameOut - minimum;
+    // An image has nothing in front of its start, so it can be drawn out to the left as well.
+    const still = resolved.kind === 'image', lowest = still ? 0 : Math.max(0, resolved.frameIn - resolved.trimIn), highest = resolved.frameOut - minimum;
     const startFrame = clamp(Math.round(snapFrame(resolved.frameIn + delta, points, threshold)), lowest, Math.max(lowest, highest)), moved = startFrame - resolved.frameIn;
-    return { startFrame, trimIn: resolved.trimIn + moved, durationFrames: length - moved };
+    return { startFrame, trimIn: still ? 0 : resolved.trimIn + moved, durationFrames: length - moved };
   }
   const highest = Math.min(durationFrames, resolved.frameIn + mediaFrames - resolved.trimIn);
   const frameOut = clamp(Math.round(snapFrame(resolved.frameOut + delta, points, threshold)), Math.min(highest, resolved.frameIn + minimum), highest);

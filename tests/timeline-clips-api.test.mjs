@@ -23,7 +23,7 @@ await test('clips are laid, saved as one list and combined only on request', { t
   let log = ''; child.stdout.on('data', chunk => { log += chunk; }); child.stderr.on('data', chunk => { log += chunk; });
   t.after(async () => { child.kill('SIGTERM'); await new Promise(done => { child.once('exit', done); setTimeout(() => { child.kill('SIGKILL'); done(); }, 2000).unref(); }); await rm(storage, { recursive: true, force: true }); });
   for (let attempt = 0; ; attempt++) {
-    if (child.exitCode !== null || attempt === 200) throw new Error(`worker failed: ${log}`);
+    if (child.exitCode !== null || attempt === 600) throw new Error(`worker failed: ${log}`);
     try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* starting */ }
     await pause(100);
   }
@@ -54,7 +54,7 @@ await test('clips are laid, saved as one list and combined only on request', { t
   assert.equal((await save([], 0)).status, 409, 'a second window with an old list cannot overwrite this one');
   for (const [reason, bad] of [
     ['duplicate id', [clip, clip]], ['unknown file', [{ ...clip, mediaId: 'clipmedia_none' }]], ['past the file', [{ ...clip, trimIn: 60 }]], ['past the video', [{ ...clip, startFrame: 390 }]],
-    ['too loud', [{ ...clip, volume: 2 }]], ['bad id', [{ ...clip, id: '../x' }]], ['picture box on sound', [{ ...clip, region: { x: 0, y: 0, w: 1, h: 1 } }]], ['sound between scenes', [{ ...clip, insert: true }]], ['too many', Array.from({ length: 41 }, (_, index) => ({ ...clip, id: `clip_${index}` }))], ['not a list', 'x'],
+    ['too loud', [{ ...clip, volume: 2 }]], ['bad id', [{ ...clip, id: '../x' }]], ['picture box on sound', [{ ...clip, region: { x: 0, y: 0, w: 1, h: 1 } }]], ['sound between scenes', [{ ...clip, insert: true }]], ['an effect nobody knows', [{ ...clip, mediaId: 'effect_none' }]], ['too many', Array.from({ length: 201 }, (_, index) => ({ ...clip, id: `clip_${index}` }))], ['not a list', 'x'],
   ]) assert.equal((await save(bad, 1)).status, 400, reason);
   assert.deepEqual((await state()).clips, [clip], 'refused lists change nothing');
 
@@ -81,6 +81,15 @@ await test('clips are laid, saved as one list and combined only on request', { t
   const path = await fetched(video.mediaUrl), probe = JSON.parse((await run(ffprobePath, ['-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries', 'stream=nb_read_frames', '-of', 'json', path])));
   assert.equal(Number(probe.streams[0].nb_read_frames), version.durationFrames + 60, 'the file is longer by the inserted video');
   assert.equal((await fetch(`${base}${sound.mediaUrl}`)).status, 404);
+
+  // A built-in effect needs no upload, and an image is laid like a video. Both are in the file, and an effect is brought in once.
+  await writeFile(join(storage, 'logo.png'), await (await import('sharp')).default({ create: { width: 90, height: 60, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0.5 } } }).png().toBuffer());
+  const logo = await send('로고.png', await readFile(join(storage, 'logo.png'))); assert.deepEqual([logo.status, logo.value.kind, logo.value.width, logo.value.hasAudio], [201, 'image', 90, false]);
+  const effect = { ...clip, id: 'clip_d', mediaId: 'effect_ding', startFrame: 10, durationFrames: 51, fadeOut: 0, originalVolume: 1 }, sticker = { ...picture, id: 'clip_e', mediaId: logo.value.id, startFrame: 20, durationFrames: 300, region: { x: 0.7, y: 0.7, w: 0.25, h: 0.25 } };
+  assert.equal((await save([effect, { ...effect, id: 'clip_f', startFrame: 100 }, sticker], 3)).status, 200); const shown = await state(), ding = shown.clipMedia.filter(media => media.effect === 'ding'); assert.deepEqual(ding.map(media => [media.id, media.name, media.prepared]), [['effect_ding', '딩', 'builtin']]);
+  const ringing = await fetch(`${base}${ding[0].mediaUrl}`); assert.deepEqual([ringing.status, ringing.headers.get('content-type'), (await ringing.arrayBuffer()).byteLength], [200, 'audio/wav', 44 + ding[0].durationFrames * 1600 * 4]);
+  assert.equal((await request('/api/clip-render', 'POST', { versionId: version.id })).status, 202); const layered = await finished(); assert.equal(layered.status, 'completed', layered.error);
+  assert.equal((await save([picture, clip], 4)).status, 200);
 
   // Cancel leaves the finished file alone, and feedback exports never carry clips.
   assert.equal((await request('/api/clip-render', 'DELETE')).status, 409);

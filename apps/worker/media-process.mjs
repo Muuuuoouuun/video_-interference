@@ -27,11 +27,16 @@ export async function shutdownMediaProcesses() {
   await Promise.all(running.map(process => process.closed));
 }
 
-/** With `quiet` the process steps back whenever something else needs the processor, such as the video playing in the app. */
-export function run(binary, args, { onProgress, onOutput, durationSeconds, timeout = 900_000, quiet = false, signal } = {}) {
+/**
+ * With `quiet` the process steps back whenever something else needs the processor, such as the video playing in the app.
+ * `input` goes to its standard input. While the promise `onOutput` may answer is open, no more output is read.
+ */
+export function run(binary, args, { onProgress, onOutput, input, durationSeconds, timeout = 900_000, quiet = false, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted || mediaShuttingDown) return reject(canceledError());
-    const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn(binary, args, { shell: false, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    // A process that ends early closes its input; its own message says why.
+    if (input) { proc.stdin.on('error', () => {}); proc.stdin.end(input); }
     if (quiet) try { setPriority(proc.pid, system.priority.PRIORITY_BELOW_NORMAL); } catch { /* It may be gone already, or the system does not allow it. */ }
     let stdout = '', stderr = '', progressBuffer = '';
     let timedOut = false, forceKill, stopRequested = false, resolveClosed;
@@ -42,7 +47,7 @@ export function run(binary, args, { onProgress, onOutput, durationSeconds, timeo
     const cleanup = () => { clearTimeout(timer); clearTimeout(forceKill); signal?.removeEventListener('abort', abort); nativeProcesses.delete(native); resolveClosed(); };
     signal?.addEventListener('abort', abort, { once: true });
     proc.stdout.on('data', chunk => {
-      if (onOutput) { onOutput(chunk); return; }
+      if (onOutput) { const wait = onOutput(chunk); if (wait) { proc.stdout.pause(); void wait.finally(() => proc.stdout.resume()); } return; }
       stdout += chunk.toString();
       if (stdout.length > 2_000_000) stdout = stdout.slice(-2_000_000);
       progressBuffer += chunk.toString();
