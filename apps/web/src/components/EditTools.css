@@ -30,6 +30,12 @@
 .vi-edit-save:disabled { opacity: .4; cursor: default; }
 .vi-edit-save > kbd { font: inherit; font-size: 11px; opacity: .8; }
 
+.vi-pause-length, .vi-pause-quiet { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; }
+.vi-pause-quiet > input { width: 96px; margin: 0; accent-color: var(--accent); }
+.vi-pause-quiet > output { min-width: 46px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.vi-pause-result { flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: right; white-space: nowrap; text-overflow: ellipsis; }
+.vi-pause-result > strong { color: var(--text); font-weight: 600; }
+
 .vi-selection-row { container: vi-dock / inline-size; }
 /* The settings of one edit keep to one row; its action stays at the end. */
 .vi-workspace .vi-selection-inspecting { flex-wrap: nowrap; }
@@ -44,7 +50,7 @@
 @container vi-dock (max-width: 860px) {
   .vi-edit-tool > kbd, .vi-edit-tools > .vi-edit-tool > span { display: none; }
   .vi-edit-tools > i { margin: 0 2px; }
-  .vi-edit-where { display: none; }
+  .vi-edit-where, .vi-pause-quiet > output { display: none; }
 }
 @container vi-dock (max-width: 700px) {
   .vi-edit-tool { min-width: 24px; padding: 0 4px; }

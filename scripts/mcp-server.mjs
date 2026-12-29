@@ -24,7 +24,7 @@ const STILLS = 12, COLUMNS = 3, CELL = { width: 480, height: 270, label: 26 };
 const TOOLS = [
   {
     name: 'read_feedback', title: '피드백 읽기', annotations: { readOnlyHint: true, openWorldHint: false },
-    description: '앱에 열린 영상의 길이, 사용자가 시간에 맞춰 남긴 피드백, 이미 넣은 편집, 버전 목록을 글로 읽습니다. 편집안을 만들기 전에 먼저 부르세요.',
+    description: '앱에 열린 영상의 길이, 사용자가 시간에 맞춰 남긴 피드백, 이미 넣은 편집, 말이 멈춘 곳, 장면이 바뀌는 곳, 버전 목록을 글로 읽습니다. 편집안을 만들기 전에 먼저 부르세요.',
     inputSchema: { type: 'object', additionalProperties: false, properties: { version: VERSION, include_transcripts: { type: 'boolean', description: '음성 메모의 자동 받아쓰기 포함(틀릴 수 있음)' } } },
   },
   {
@@ -83,7 +83,7 @@ async function callTool(name, input = {}) {
   if (name === 'read_feedback') {
     const version = findVersion(data, input.version), open = data.state.project.activeVersionId;
     const list = versionsOf(data).map(item => `- ${versionName(item)} (${writePlanTime(item.durationFrames)})${item.id === open ? ' · 앱에서 열려 있음' : ''}`);
-    return text(`${briefFor(data, version, { voice: input.include_transcripts === true, tool: 'propose_edits' }).text}\n\n## 버전\n${list.join('\n')}`);
+    return text(`${(await briefFor(data, storage, version, { voice: input.include_transcripts === true, tool: 'propose_edits' })).text}\n\n## 버전\n${list.join('\n')}`);
   }
   if (name === 'look_at') return stills(data, input);
   const sent = await sendPlan(port, input);

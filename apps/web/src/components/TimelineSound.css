@@ -1,0 +1,11 @@
+/* The sound along the bottom of the scenes. It is only looked at; presses go through to the timeline. */
+.vi-sound { position: absolute; right: 0; bottom: 0; left: 0; height: 20px; overflow: hidden; background: linear-gradient(rgb(12 15 19 / 0%), rgb(12 15 19 / 74%) 55%); pointer-events: none; }
+.vi-sound > svg { position: absolute; bottom: 0; display: block; height: 100%; }
+.vi-sound path { fill: rgb(255 255 255 / 86%); }
+.vi-sound > i { position: absolute; right: 0; left: 0; height: 1px; background: #ffb4a8; box-shadow: 0 0 0 1px rgb(12 15 19 / 55%); }
+.vi-pauses { position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+.vi-pauses > button { position: absolute; top: 0; bottom: 0; min-width: 3px; padding: 0; border: 0; border-inline: 1px solid #fff; border-radius: 0; background: repeating-linear-gradient(135deg, rgb(200 50 40 / 78%) 0 4px, rgb(255 255 255 / 62%) 4px 8px); cursor: pointer; pointer-events: auto; }
+.vi-pauses > button[aria-pressed="true"]:hover:not(:disabled) { background: repeating-linear-gradient(135deg, rgb(200 50 40 / 92%) 0 4px, rgb(255 255 255 / 85%) 4px 8px); }
+.vi-pauses > button[aria-pressed="false"] { background: rgb(255 255 255 / 18%); border-inline-style: dashed; }
+.vi-pauses > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.vi-workspace[data-timeline-simple="true"] .vi-sound { height: 100%; }

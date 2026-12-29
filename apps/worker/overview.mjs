@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { ffmpegPath, run } from './engine.mjs';
 import { sampleFilmstripFrames } from './filmstrip.mjs';
-import { placeOf, timelineJoints } from '../../packages/core/live-version.mjs';
+import { sceneChanges } from '../../packages/core/live-version.mjs';
 import { extractVersionFrames, pictureKey } from './version-picture.mjs';
 import { mapLimit, mediaConcurrency } from './parallel.mjs';
 import { SHOT_THRESHOLD, parseSceneScores, sceneScoreFilter } from './scene-scores.mjs';
@@ -48,6 +48,11 @@ async function readSceneCuts(path, durationFrames) {
   } catch (error) { if (['EACCES', 'EPERM'].includes(error.code)) throw error; return null; }
 }
 
+/** The cuts measured when this file was made, or null. Nothing is measured here. */
+export async function storedSceneCuts({ videoPath, durationFrames, directory }) {
+  return (await readSceneCuts(cutsPathFor(directory, videoPath, await videoStat(videoPath), durationFrames), durationFrames))?.cuts ?? null;
+}
+
 async function identity({ versionId, picture, durationFrames, sourceDurationFrames, directory }) {
   if (typeof versionId !== 'string' || !/^[\w-]+$/.test(versionId)) throw failure('영상 개요의 버전 식별자가 유효하지 않습니다.');
   const frames = sampleFilmstripFrames(durationFrames), source = await videoStat(picture.path);
@@ -55,12 +60,6 @@ async function identity({ versionId, picture, durationFrames, sourceDurationFram
   // The cuts of a live version are measured on the whole review copy it plays.
   const measuredFrames = picture.timelineMap ? sourceDurationFrames : durationFrames;
   return { versionId, durationFrames, measuredFrames, frames, cacheKey, imagePath: join(directory, `${cacheKey}.jpg`), manifestPath: join(directory, `${cacheKey}.json`), cutsPath: cutsPathFor(directory, picture.path, source, measuredFrames) };
-}
-
-/** Scene changes of the original where they are after editing, plus the places where a scene was taken out. */
-function editedCuts(cuts, timelineMap, sourceFrames) {
-  const end = timelineMap.at(-1).outputOut, inside = cuts.filter(cut => timelineMap.some(segment => cut > segment.sourceIn && cut < segment.sourceOut)).map(cut => placeOf(timelineMap, cut));
-  return [...new Set([...inside, ...timelineJoints(timelineMap, sourceFrames).map(joint => joint.at)])].filter(frame => frame > 0 && frame < end).sort((left, right) => left - right);
 }
 
 function layout(frames) {
@@ -96,7 +95,7 @@ export async function prepareVersionOverview({ videoPath, picture = { path: vide
       },
     ], 2, (task, index, taskSignal) => task(taskSignal), signal);
     abort(signal);
-    if (picture.timelineMap) scenes.cuts = editedCuts(scenes.cuts, picture.timelineMap, info.measuredFrames);
+    if (picture.timelineMap) scenes.cuts = sceneChanges(picture.timelineMap, scenes.cuts, info.measuredFrames);
     const cells = grid.paths;
     if (cells.some(path => !path)) throw failure('버전 길이와 실제 영상 프레임이 맞지 않아 영상 개요를 만들지 못했습니다.', 409);
     const positions = layout(info.frames), rows = Math.ceil(cells.length / COLUMNS), width = Math.min(cells.length, COLUMNS) * CELL_WIDTH, height = rows * CELL_HEIGHT;

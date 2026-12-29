@@ -46,6 +46,7 @@ Clips (`AppState.clips`) are music and video laid over a version as a live layer
 | `POST /api/clip-media` | Raw music or video body; encoded `x-file-name` | `ClipMedia`. H.264 MP4, AAC and WAV are used as uploaded; other sound is unpacked to WAV and other video becomes H.264 once. Dropping the connection cancels it |
 | `PUT /api/clips` | JSON `{clips: TimelineClip[], revision}` | `{clips, clipRevision}`; replaces the whole list. 409 when `revision` is not the current `AppState.clipRevision` |
 | `POST /api/clip-render` | JSON `{versionId}` | `ClipRender`, HTTP 202. `GET` reads the latest one, `DELETE` cancels a running one |
+| `GET /api/scan` | — | `{assetId, durationFrames, fps, levels, cuts}`: how loud each frame of the original is (dB, `null` without sound) and its estimated scene changes. Measured here once and cached in `sound/`; drives the timeline's waveform, the pause finder and the text for AI plans |
 | `GET/HEAD /media/:id` | Optional byte `Range`; `?download=1` adds download header | Stream with byte ranges |
 
 All mutation calls except raw imports need `Content-Type: application/json`. Errors return `{error:string}` with an appropriate HTTP status. Poll job state or the full state while rendering. A completed render does not change the active version automatically; explicitly select it after completion.

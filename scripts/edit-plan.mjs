@@ -48,7 +48,7 @@ async function main() {
   const input = options(process.argv.slice(2)), print = value => process.stdout.write(`${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}\n`);
   if (input.help) return print(help);
   const data = await readWorkspace(input.storage);
-  if (input.guide) return print(briefFor(data, findVersion(data, input.version), { wish: input.wish ?? '', voice: Boolean(input.voice) }).text);
+  if (input.guide) return print((await briefFor(data, input.storage, findVersion(data, input.version), { wish: input.wish ?? '', voice: Boolean(input.voice) })).text);
   const answer = await readInput(input.file), base = input.version ? null : planBase(answer);
   const version = base ? data.state.versions.find(item => item.id === base && item.status === 'ready') : findVersion(data, input.version);
   if (!version) throw new Error('편집안의 기준 버전(base)이 이 프로젝트에 없습니다. --guide로 글을 다시 꺼내 보내거나 --version을 지정해 주세요.');

@@ -3,6 +3,8 @@ import { versionName } from './drafts.mjs';
 import { describeDrawing } from './drawing-text.mjs';
 import { planGuide, writePlanTime } from './edit-plan.mjs';
 import { FEEDBACK_CATEGORY_LABELS, feedbackCategory } from './feedback-category.mjs';
+import { sceneChanges } from './live-version.mjs';
+import { findPauses, versionLevels } from './silence.mjs';
 
 /** A scene that was cut inside runs on without a gap, so it is one place again. */
 const joined = ranges => ranges.reduce((list, range) => { const last = list.at(-1); if (last?.frameOut === range.frameIn) last.frameOut = range.frameOut; else list.push({ frameIn: range.frameIn, frameOut: range.frameOut }); return list; }, []);
@@ -20,11 +22,21 @@ function planEdits(edits) {
   });
 }
 
+/** More places than this say no more about a video, they only make the text longer. */
+const PLACES = 150;
+/** Pauses and scene changes of a version from what was measured on the original. */
+function measured({ levels, cuts }, { timelineMap }, sourceFrames) {
+  const pauses = levels ? findPauses(versionLevels(timelineMap, levels)) : [], length = range => range.frameOut - range.frameIn;
+  const longest = pauses.length > PLACES ? new Set([...pauses].sort((left, right) => length(right) - length(left)).slice(0, PLACES)) : null;
+  return { pauses: longest ? pauses.filter(range => longest.has(range)) : pauses, changes: cuts ? sceneChanges(timelineMap, cuts, sourceFrames).slice(0, PLACES) : [] };
+}
+
 /**
  * This project as text an AI can plan edits from: feedback at its place in `version`, what is edited there already and
  * the wish. No video, picture or sound is part of it. Automatic transcripts of voice memos only come along when asked.
+ * `scan` is what was measured on the original: with it the text also says where the talk pauses and the picture changes.
  */
-export function planBrief({ project, versions, comments, attachments = [] }, version, { wish = '', voice = false, edits = version.edits ?? [], tool } = {}) {
+export function planBrief({ project, versions, comments, attachments = [] }, version, { wish = '', voice = false, edits = version.edits ?? [], scan, tool } = {}) {
   const active = comments.filter(comment => !comment.deletedAt), rows = [];
   let hidden = 0, voices = 0;
   active.forEach((comment, index) => {
@@ -39,5 +51,7 @@ export function planBrief({ project, versions, comments, attachments = [] }, ver
     } });
   });
   const feedback = rows.sort((left, right) => left.start - right.start).map(item => item.row);
-  return { text: planGuide({ name: project.name, label: versionName(version), base: version.id, durationFrames: version.durationFrames, wish, feedback, hidden, edits: planEdits(edits), tool }), feedback: feedback.length, hidden, voices };
+  const { pauses, changes } = scan ? measured(scan, version, scan.durationFrames) : { pauses: [], changes: [] };
+  const text = planGuide({ name: project.name, label: versionName(version), base: version.id, durationFrames: version.durationFrames, wish, feedback, hidden, edits: planEdits(edits), pauses, changes, tool });
+  return { text, feedback: feedback.length, hidden, voices, pauses: pauses.length, changes: changes.length };
 }

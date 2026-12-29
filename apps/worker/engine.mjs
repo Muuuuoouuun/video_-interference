@@ -41,7 +41,7 @@ export async function shutdownMediaProcesses() {
   await Promise.all(running.map(process => process.closed));
 }
 
-export function run(binary, args, { onProgress, durationSeconds, timeout = 900_000, signal } = {}) {
+export function run(binary, args, { onProgress, onOutput, durationSeconds, timeout = 900_000, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted || mediaShuttingDown) return reject(canceledError());
     const proc = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -54,6 +54,7 @@ export function run(binary, args, { onProgress, durationSeconds, timeout = 900_0
     const cleanup = () => { clearTimeout(timer); clearTimeout(forceKill); signal?.removeEventListener('abort', abort); nativeProcesses.delete(native); resolveClosed(); };
     signal?.addEventListener('abort', abort, { once: true });
     proc.stdout.on('data', chunk => {
+      if (onOutput) { onOutput(chunk); return; }
       stdout += chunk.toString();
       if (stdout.length > 2_000_000) stdout = stdout.slice(-2_000_000);
       progressBuffer += chunk.toString();

@@ -102,7 +102,6 @@
 .vi-workspace[data-timeline-simple="true"] .vi-selection { padding-top: 4px; padding-bottom: 2px; }
 .vi-workspace[data-timeline-simple="true"] .vi-timeline-area { padding-top: 0; }
 .vi-workspace[data-timeline-simple="true"] .vi-range-handle { height: 24px; }
-.vi-workspace[data-timeline-simple="true"] .vi-playhead { height: 43px; }
 .vi-workspace[data-timeline-simple="true"] .vi-loop-hint { display: none; }
 
 /* Keep video sizing identical at every window width, including portrait windows. */

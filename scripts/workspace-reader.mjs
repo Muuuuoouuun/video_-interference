@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { describeEdits, listVersions, versionName } from '../packages/core/drafts.mjs';
 import { planBrief } from '../packages/core/plan-brief.mjs';
+import { scanVideo } from '../apps/worker/video-scan.mjs';
 
 /** A read-only snapshot never runs the worker's startup recovery, so a live worker's jobs stay untouched. */
 export async function readWorkspace(storage) {
@@ -32,8 +33,11 @@ export function findVersion({ state }, wanted) {
   return found;
 }
 
-/** The project as text an AI can plan edits from. */
-export const briefFor = (data, version, options) => planBrief(data.state, version, { ...options, edits: describeEdits(version, data.snapshots?.[version.id] ?? []) });
+/** The project as text an AI can plan edits from. Pauses and scene changes are read or measured here, never stored. */
+export async function briefFor(data, storage, version, options) {
+  const scan = await scanVideo({ data, storage, keep: false }).catch(() => undefined);
+  return planBrief(data.state, version, { ...options, scan, edits: describeEdits(version, data.snapshots?.[version.id] ?? []) });
+}
 
 /** Hands a plan to the running app, which opens it as a draft of its own and switches nothing on screen. */
 export async function sendPlan(port, plan, versionId) {

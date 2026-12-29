@@ -71,6 +71,17 @@ export function trimJoint(joint, edit, edge, frames, version) {
   return edit.sourceRanges.map((range, position) => position === index ? { ...range, [name]: side } : range).filter(range => range.frameOut > range.frameIn);
 }
 
+/** The ranges of an edit with everything back that is missing at one joint. Empty when that was all it took out. */
+export function restoreJoint(joint, edit, sourceFrames) {
+  if (edit.type === 'cut') return edit.sourceRanges.flatMap(({ frameIn, frameOut }) => [{ frameIn, frameOut: Math.min(frameOut, joint.sourceIn) }, { frameIn: Math.max(frameIn, joint.sourceOut), frameOut }]).filter(range => range.frameOut > range.frameIn);
+  const kept = [];
+  for (const range of [...edit.sourceRanges, { frameIn: joint.sourceIn, frameOut: joint.sourceOut }].sort((left, right) => left.frameIn - right.frameIn)) {
+    const last = kept.at(-1);
+    if (last && range.frameIn <= last.frameOut) last.frameOut = Math.max(last.frameOut, range.frameOut); else kept.push({ ...range });
+  }
+  return kept.length === 1 && kept[0].frameIn === 0 && kept[0].frameOut >= sourceFrames ? [] : kept;
+}
+
 /**
  * The stretch from the playhead to the nearest place where the timeline is parted: 'before' reaches back, 'after'
  * reaches on. `parts` are joints and places of inserted videos. Null where there is nothing on that side.

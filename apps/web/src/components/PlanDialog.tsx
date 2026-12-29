@@ -6,6 +6,7 @@ import { planBrief } from '../../../../packages/core/plan-brief.mjs';
 import { api } from '../api';
 import { editName, versionName } from '../editLabels';
 import { time } from '../format';
+import { useVideoScan } from '../useVideoScan';
 import './WorkspaceDialogs.css';
 import './PlanDialog.css';
 
@@ -38,7 +39,8 @@ export function PlanDialog({ open, state, version, pasted, blocked, onClose, onO
   const dialog = useRef<HTMLDialogElement>(null), answerRef = useRef<HTMLTextAreaElement>(null), briefRef = useRef<HTMLTextAreaElement>(null);
   const [wish, setWish] = useState(''), [voice, setVoice] = useState(false), [answer, setAnswer] = useState('');
   const [copied, setCopied] = useState<Copied>(null), [busy, setBusy] = useState<'open' | 'ask' | null>(null), [failure, setFailure] = useState('');
-  const brief = useMemo(() => open ? planBrief(state, version, { wish, voice }) : null, [open, state, version, wish, voice]);
+  const { scan } = useVideoScan(state.asset, open);
+  const brief = useMemo(() => open ? planBrief(state, version, { wish, voice, scan }) : null, [open, state, version, wish, voice, scan]);
   const read = useMemo(() => {
     if (!open || !answer.trim()) return null;
     // An answer names the version it was written for, so edits made in the meantime do not shift it.
@@ -65,7 +67,7 @@ export function PlanDialog({ open, state, version, pasted, blocked, onClose, onO
   async function ask() {
     if (busy) return;
     setBusy('ask'); setFailure('');
-    try { setAnswer((await api<{ answer: string }>('/api/edit-plans/ask', 'POST', { versionId: version.id, wish, voice })).answer); }
+    try { setAnswer((await api<{ answer: string }>('/api/edit-plans/ask', 'POST', { versionId: version.id, wish, voice, scan: Boolean(scan) })).answer); }
     catch (error) { setFailure((error as Error).message); }
     finally { setBusy(null); }
   }
@@ -79,7 +81,7 @@ export function PlanDialog({ open, state, version, pasted, blocked, onClose, onO
       <div className="plan-actions">
         <button type="button" className={model ? 'secondary' : 'primary'} disabled={!brief} onClick={() => void copy(brief!.text, 'brief')}>{copied === 'brief' ? <Check size={15}/> : <Copy size={15}/>}{copied === 'brief' ? '복사했습니다' : '글 복사'}</button>
         {model ? <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => void ask()} title="위의 글만 보냅니다. 영상과 이미지는 보내지 않습니다.">{busy === 'ask' ? <LoaderCircle size={15} className="spinning"/> : <Sparkles size={15}/>}{model}에 바로 요청</button> : null}
-        <span className="plan-scope">{versionName(version)} {time(version.durationFrames)} · 피드백 {brief?.feedback ?? 0}개의 글과 시간만 담깁니다. 영상·이미지는 없습니다.</span>
+        <span className="plan-scope">{versionName(version)} {time(version.durationFrames)} · {[`피드백 ${brief?.feedback ?? 0}개`, brief?.pauses ? `말이 멈춘 곳 ${brief.pauses}곳` : '', brief?.changes ? `장면 바뀜 ${brief.changes}곳` : ''].filter(Boolean).join(', ')}의 글과 시간만 담깁니다. 영상·이미지는 없습니다.</span>
       </div>
       {brief?.voices ? <label className="plan-voice"><input type="checkbox" checked={voice} onChange={event => { setVoice(event.target.checked); setCopied(null); }}/>음성 메모 {brief.voices}개의 자동 받아쓰기도 함께 보내기</label> : null}
       {copied === 'brief' ? <p className="plan-hint" role="status">ChatGPT·Claude·Gemini 대화창에 붙여넣고, 받은 답을 아래에 넣어 주세요.</p> : null}

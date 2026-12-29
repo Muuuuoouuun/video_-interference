@@ -9,6 +9,7 @@ export function sourcePosition(timelineMap: TimelineSegment[], frame: number): n
 export function outputPosition(segment: TimelineSegment, source: number): number;
 export function playbackRuns(timelineMap: TimelineSegment[]): PlaybackRun[];
 export function timelineJoints(timelineMap: TimelineSegment[], sourceFrames: number): TimelineJoint[];
+export function sceneChanges(timelineMap: TimelineSegment[], cuts: number[], sourceFrames: number): number[];
 export function isShownAt(ranges: SourceRange[], frame: number): boolean;
 export function mapToSource(timelineMap: TimelineSegment[], frameIn: number, frameOut: number): SourceRange[];
 export function mapToOutput(timelineMap: TimelineSegment[], sourceRanges: SourceRange[]): SourceRange[];

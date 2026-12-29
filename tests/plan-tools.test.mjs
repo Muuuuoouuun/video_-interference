@@ -42,6 +42,7 @@ await test('an AI reads the project and hands in drafts through the command, the
     const hash = async () => createHash('sha256').update(await readFile(join(storage, 'project.sqlite'))).digest('hex'), untouched = await hash();
     const guide = await plan(['--guide', '--wish', '10초로']);
     assert.equal(guide.code, 0, guide.stderr); assert.match(guide.stdout, /여기는 빼도 돼요/); assert.match(guide.stdout, /10초로/); assert.ok(guide.stdout.includes(`"base": "${original.id}"`));
+    assert.match(guide.stdout, /## 장면이 바뀌는 곳 1곳\n[^\n]*\n0:04\.00/, 'measured on this computer when the video was opened'); assert.equal(guide.stdout.includes('말이 멈춘 곳'), false, 'this video has no sound');
     const answer = `네!\n\`\`\`json\n${JSON.stringify({ base: original.id, title: '명령으로', edits: [{ do: 'cut', from: '0:01', to: '0:03', feedbackId: comment.id }] })}\n\`\`\``;
     assert.deepEqual(JSON.parse((await plan(['-', '--check'], answer)).stdout), { ok: true, title: '명령으로', edits: 1 });
     assert.equal(await hash(), untouched, 'reading and checking never write to the project'); assert.deepEqual(await drafts(), []);
@@ -100,13 +101,14 @@ await test('an AI reads the project and hands in drafts through the command, the
   });
 
   await t.test('a model is only asked by the button in the app, with the text shown there', async () => {
-    const input = { versionId: original.id, wish: '짧게 해 줘' }, page = { origin: base };
+    const input = { versionId: original.id, wish: '짧게 해 줘', scan: true }, page = { origin: base };
     assert.equal((await call('/api/edit-plans/ask', 'POST', input)).status, 403);
     assert.equal((await call('/api/edit-plans/ask', 'POST', input, page)).status, 409); assert.equal((await call('/api/state')).value.capabilities.planModel, undefined);
     await stop(); stop = await start({ ANTHROPIC_API_KEY: 'key', ANTHROPIC_MODEL: 'model' }, ['--import', `data:text/javascript,${encodeURIComponent(stub)}`]);
     assert.equal((await call('/api/state')).value.capabilities.planModel, 'Claude');
     const asked = await call('/api/edit-plans/ask', 'POST', input, page), [url, length, wished] = asked.value.answer.split('|');
     assert.equal(url, 'https://api.anthropic.com/v1/messages'); assert.equal(Number(length), (await plan(['--guide', '--wish', '짧게 해 줘', '--version', '원본'])).stdout.length - 1); assert.equal(wished, 'true');
+    const scan = await call('/api/scan'); assert.deepEqual([scan.value.levels, scan.value.cuts, scan.value.durationFrames], [null, [120], 390]);
     assert.equal((await call('/api/edit-plans/ask', 'POST', { ...input, extra: 1 }, page)).status, 400); assert.equal((await call('/api/edit-plans/ask', 'POST', { versionId: 'none' }, page)).status, 404);
   });
 

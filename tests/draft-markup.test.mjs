@@ -60,7 +60,7 @@ test('a file is only offered where one is needed', () => {
 });
 
 test('the AI dialog shows exactly what it would hand on and only offers a model that is connected', () => {
-  const state = { project: { name: '데모' }, versions: [original, step], comments: [{ id: 'c1', versionId: 'v1', frameIn: 60, frameOut: 90, contextFrame: 60, text: '이 부분 짧게', drawings: [], attachmentIds: [], sourceRanges: [{ frameIn: 60, frameOut: 90 }] }], attachments: [], capabilities: {} };
+  const state = { project: { name: '데모' }, asset: { id: 'asset', hasAudio: false, durationFrames: 900 }, versions: [original, step], comments: [{ id: 'c1', versionId: 'v1', frameIn: 60, frameOut: 90, contextFrame: 60, text: '이 부분 짧게', drawings: [], attachmentIds: [], sourceRanges: [{ frameIn: 60, frameOut: 90 }] }], attachments: [], capabilities: {} };
   const props = { open: true, state, version: original, pasted: '', blocked: '', onClose() {}, onOpenPlan: async () => true }, html = markup('PlanDialog', props);
   assert.match(html, /이 부분 짧게/); assert.match(html, /피드백 1개의 글과 시간만 담깁니다\. 영상·이미지는 없습니다/); assert.equal(html.includes('바로 요청'), false); assert.equal(html.includes('mcp add'), false);
   assert.equal(buttons(html).at(-1).label, '시안으로 열기'); assert.equal(buttons(html).at(-1).disabled, true);

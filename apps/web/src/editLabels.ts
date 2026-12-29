@@ -19,7 +19,7 @@ const removed = (edit: DraftEdit) => edit.sourceRanges.reduce((sum, range) => su
 /** An edit in a few words, for lists, bars and tooltips. */
 export function editSummary(edit: DraftEdit): string {
   const { params } = edit;
-  if (edit.type === 'cut') return `${duration(removed(edit))} 삭제`;
+  if (edit.type === 'cut') return `${edit.sourceRanges.length > 1 ? `${edit.sourceRanges.length}곳 ` : ''}${duration(removed(edit))} 삭제`;
   if (edit.type === 'trim') return `${duration(removed(edit))}만 남김`;
   if (edit.type === 'speed') return `속도 ${speedLabel(params.factor)}`;
   if (edit.type === 'audio') return params.volume === 0 ? '음소거' : `소리 ${volumeLabel(params.volume)}`;

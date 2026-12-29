@@ -99,6 +99,12 @@ export function timelineJoints(timelineMap, sourceFrames) {
   return joints;
 }
 
+/** Scene changes of the original where they are in a version, plus the places where a scene was taken out. */
+export function sceneChanges(timelineMap, cuts, sourceFrames) {
+  const end = timelineMap.at(-1).outputOut, inside = cuts.filter(cut => timelineMap.some(segment => cut > segment.sourceIn && cut < segment.sourceOut)).map(cut => placeOf(timelineMap, cut));
+  return [...new Set([...inside, ...timelineJoints(timelineMap, sourceFrames).map(joint => joint.at)])].filter(frame => frame > 0 && frame < end).sort((left, right) => left - right);
+}
+
 /** Whether a graphic is on screen at a version frame. */
 export const isShownAt = (ranges, frame) => ranges.some(range => frame >= range.frameIn && frame < range.frameOut);
 

@@ -1,4 +1,4 @@
-import type { EditInput, Region } from './types';
+import type { EditInput, Region, SourceRange } from './types';
 export const EDIT_PLAN_KIND: 'video-edit-plan';
 export const EDIT_PLAN_VERSION: 1;
 export const EDIT_PLAN_LIMIT: number;
@@ -17,4 +17,4 @@ export function hasPlan(text: string): boolean;
 export function planBase(input: unknown): string | null;
 export function readEditPlan(input: unknown, options: { durationFrames: number; feedbackIds?: string[] }): { plan: EditPlan | null; errors: PlanProblem[] };
 export function planProblems(errors: PlanProblem[]): string;
-export function planGuide(input: { name: string; label: string; base?: string; durationFrames: number; wish?: string; feedback?: PlanFeedback[]; hidden?: number; edits?: PlanEdit[]; tool?: string }): string;
+export function planGuide(input: { name: string; label: string; base?: string; durationFrames: number; wish?: string; feedback?: PlanFeedback[]; hidden?: number; edits?: PlanEdit[]; pauses?: SourceRange[]; changes?: number[]; tool?: string }): string;

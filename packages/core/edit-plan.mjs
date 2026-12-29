@@ -117,7 +117,7 @@ export const planProblems = errors => ['편집안에 고칠 곳이 있습니다.
  * text. Every time in it is a place in the version `base` names, so the answer fits that version whatever is edited since.
  * `tool` names the call an AI tool answers with instead; that call describes the format itself.
  */
-export function planGuide({ name, label, base, durationFrames, wish = '', feedback = [], hidden = 0, edits = [], tool }) {
+export function planGuide({ name, label, base, durationFrames, wish = '', feedback = [], hidden = 0, edits = [], pauses = [], changes = [], tool }) {
   const example = { kind: EDIT_PLAN_KIND, schemaVersion: EDIT_PLAN_VERSION, ...(base ? { base } : {}), ...EXAMPLE };
   const format = [
     '', '## 형식', '```json', `${JSON.stringify({ ...example, edits: '@' }, null, 2).replace('"@"', `[\n${EXAMPLE.edits.map(edit => `    ${JSON.stringify(edit)}`).join(',\n')}\n  ]`)}`, '```', '',
@@ -134,5 +134,7 @@ export function planGuide({ name, label, base, durationFrames, wish = '', feedba
     ...(edits.length ? ['', `## 이미 들어 있는 편집 ${edits.length}개`, '다시 넣지 마세요. 바꾸거나 지울 것이 있으면 답변 글에 적어 주세요.', ...edits.map(edit => JSON.stringify(edit))] : []),
     '', `## 피드백 ${feedback.length}개`, ...(hidden ? [`지금 영상에서 이미 사라진 장면의 피드백 ${hidden}개는 뺐습니다.`] : []),
     ...(feedback.length ? feedback.map(item => JSON.stringify(item)) : ['없습니다.']),
+    ...(pauses.length ? ['', `## 말이 멈춘 곳 ${pauses.length}곳`, '소리 크기로 계산한 값입니다. 앞뒤 말이 잘리지 않게 여유를 두고 잡아서 그대로 cut에 쓸 수 있습니다.', pauses.map(range => `${writePlanTime(range.frameIn)}–${writePlanTime(range.frameOut)}`).join(', ')] : []),
+    ...(changes.length ? ['', `## 장면이 바뀌는 곳 ${changes.length}곳`, '화면 변화로 추정한 값입니다.', changes.map(writePlanTime).join(', ')] : []),
   ].join('\n');
 }

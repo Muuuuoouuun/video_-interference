@@ -72,16 +72,18 @@ interface JointProps {
   version: Pick<Version, 'timelineMap' | 'durationFrames'>;
   axis: TimelineAxis;
   selectedKey: string | null;
+  /** The one joint that was pressed. Without it every joint of the chosen edit is marked. */
+  place: TimelineJoint | null;
   draft: JointDraft | null;
   disabled: boolean;
-  onSelect: (key: string, at: number) => void;
+  onSelect: (edit: DraftEdit, joint: TimelineJoint) => void;
   onDraft: (draft: JointDraft | null) => void;
   /** Frames the scene in front ('start') or behind ('end') gets longer (+) or shorter (−) by. */
   onTrim: (edit: DraftEdit, joint: TimelineJoint, edge: JointEdge, frames: number) => void;
 }
 
 /** Marks where scenes were taken out. Press one to look at it or bring the scene back; pull its sides to cut less or more. */
-export const JointMarks = memo(function JointMarks({ joints, parts, version, axis, selectedKey, draft, disabled, onSelect, onDraft, onTrim }: JointProps) {
+export const JointMarks = memo(function JointMarks({ joints, parts, version, axis, selectedKey, place, draft, disabled, onSelect, onDraft, onTrim }: JointProps) {
   const root = useRef<HTMLDivElement>(null);
   const held = useRef<{ edit: DraftEdit; joint: TimelineJoint; edge: JointEdge } | null>(null);
   const drag = useTimelineDrag<number>(root, {
@@ -93,20 +95,21 @@ export const JointMarks = memo(function JointMarks({ joints, parts, version, axi
     const last = joint.at >= version.durationFrames, name = `${duration(joint.sourceOut - joint.sourceIn)} 삭제한 자리`;
     const at = last ? endToSequence(axis.sequence, joint.at) : null, left = at === null ? axisLeft(axis, joint.at) : axisPercent(axis, at);
     const limits = edit ? { start: jointLimits(joint, edit, 'start', version, parts), end: jointLimits(joint, edit, 'end', version, parts) } : { start: null, end: null };
+    const selected = Boolean(edit && edit.key === selectedKey && (!place || place.sourceIn === joint.sourceIn));
     const moving = draft && edit && draft.key === edit.key && draft.at === joint.at ? draft : null, shift = moving ? moving.edge === 'start' ? moving.frames : -moving.frames : 0;
     const begin = (event: PointerEvent<HTMLElement>) => {
       if (event.button !== 0 || !edit || drag.isDragging()) return;
-      event.stopPropagation(); onSelect(edit.key, joint.at);
+      event.stopPropagation(); onSelect(edit, joint);
       const edge = (event.target as HTMLElement).dataset.edge as JointEdge | undefined, limit = edge && limits[edge];
       if (disabled || !edge || !limit) return;
       held.current = { edit, joint, edge };
       drag.begin(event, edit.key, delta => Math.max(limit.min, Math.min(limit.max, edge === 'start' ? delta : -delta)));
     };
-    return <div key={`${joint.at}:${joint.sourceIn}`} className="vi-joint" role="button" tabIndex={disabled || !edit ? -1 : 0} aria-disabled={!edit} aria-pressed={Boolean(edit && edit.key === selectedKey)}
-      data-selected={Boolean(edit && edit.key === selectedKey)} data-moving={Boolean(moving)} style={{ left }} aria-label={`${time(joint.at)} ${name}`}
+    return <div key={`${joint.at}:${joint.sourceIn}`} className="vi-joint" role="button" tabIndex={disabled || !edit ? -1 : 0} aria-disabled={!edit} aria-pressed={selected}
+      data-selected={selected} data-moving={Boolean(moving)} style={{ left }} aria-label={`${time(joint.at)} ${name}`}
       title={edit ? `${name} · 원본 ${time(joint.sourceIn)}–${time(joint.sourceOut)}\n누르면 되살리기 · 양옆을 드래그하면 자른 자리 조절` : `${name} · 앞선 버전에서 삭제했습니다.`}
       onPointerDown={begin} {...drag.events}
-      onKeyDown={event => { if (event.key !== 'Enter' || event.nativeEvent.isComposing || !edit) return; event.preventDefault(); event.stopPropagation(); onSelect(edit.key, joint.at); }}>
+      onKeyDown={event => { if (event.key !== 'Enter' || event.nativeEvent.isComposing || !edit) return; event.preventDefault(); event.stopPropagation(); onSelect(edit, joint); }}>
       {limits.start ? <i data-edge="start" aria-hidden="true"/> : null}{limits.end ? <i data-edge="end" aria-hidden="true"/> : null}
       <span aria-hidden="true"><Scissors size={10}/></span>
       {moving ? <output>{moving.frames > 0 ? `${duration(moving.frames)} 되살리기` : moving.frames < 0 ? `${duration(-moving.frames)} 더 자르기` : '그대로'}</output> : null}

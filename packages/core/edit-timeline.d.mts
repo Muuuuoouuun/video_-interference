@@ -12,3 +12,4 @@ type Edited = Pick<Version, 'timelineMap' | 'durationFrames'>;
 export function jointLimits(joint: TimelineJoint, edit: DraftEdit, edge: JointEdge, version: Edited, parts: number[]): { min: number; max: number } | null;
 export function jointSide(joint: TimelineJoint, edge: JointEdge, frames: number, version: Edited): number;
 export function trimJoint(joint: TimelineJoint, edit: DraftEdit, edge: JointEdge, frames: number, version: Edited): SourceRange[] | null;
+export function restoreJoint(joint: TimelineJoint, edit: DraftEdit, sourceFrames: number): SourceRange[];

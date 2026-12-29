@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ArrowLeftToLine, ArrowRightToLine, Captions, Gauge, Redo2, RotateCcw, ScanLine, Square, Trash2, Type, Undo2, Volume2, X } from 'lucide-react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { ArrowLeftToLine, ArrowRightToLine, AudioLines, Captions, Gauge, Redo2, RotateCcw, ScanLine, Square, Trash2, Type, Undo2, Volume2, X } from 'lucide-react';
 import type { DraftEdit } from '../../../../packages/core/types';
 import { MOD } from '../platform';
 import { CAPTION_COLORS, CAPTION_SIZES, SPEEDS, VOLUMES, editName, editSummary, speedLabel, volumeLabel } from '../editLabels';
@@ -8,6 +8,7 @@ import { duration, time } from '../format';
 import { EditIcon } from './EditIcon';
 import { SubmitTextarea } from './SubmitTextarea';
 import type { CaptionEditor, OpenCaption } from './useCaptionEditor';
+import { PAUSE_LENGTHS, QUIET_SHIFT, type PauseTool } from './usePauses';
 import type { QuickEdit } from './useQuickEdit';
 import './EditTools.css';
 
@@ -53,23 +54,43 @@ function CaptionFields({ caption, editor, disabled, focusToken }: { caption: Ope
 
 /** The chosen edit: what it does, where, and the one value it has. */
 function EditFields({ edit, quick }: { edit: DraftEdit; quick: QuickEdit }) {
-  const removes = edit.type === 'cut' || edit.type === 'trim', first = edit.sourceRanges[0], last = edit.sourceRanges.at(-1)!;
-  const where = removes ? `원본 ${time(first.frameIn)}–${time(last.frameOut)}` : edit.ranges.length ? `${time(edit.ranges[0].frameIn)}–${time(edit.ranges.at(-1)!.frameOut)}` : '지금은 보이지 않는 구간';
+  const removes = edit.type === 'cut' || edit.type === 'trim', first = edit.sourceRanges[0], last = edit.sourceRanges.at(-1)!, { place } = quick, several = removes && edit.sourceRanges.length > 1;
+  const missing = place ?? { sourceIn: first.frameIn, sourceOut: last.frameOut };
+  const where = several && !place ? '' : removes ? `원본 ${time(missing.sourceIn)}–${time(missing.sourceOut)}` : edit.ranges.length ? `${time(edit.ranges[0].frameIn)}–${time(edit.ranges.at(-1)!.frameOut)}` : '지금은 보이지 않는 구간';
   return <div className="vi-edit-inspector" role="group" aria-label={`선택한 편집: ${editSummary(edit)}`}>
-    <EditIcon edit={edit} size={15}/><strong>{removes ? editSummary(edit) : editName(edit.type)}</strong><span className="vi-edit-where">{where}</span>
+    <EditIcon edit={edit} size={15}/><strong>{several && place ? `${duration(place.sourceOut - place.sourceIn)} 삭제한 자리` : removes ? editSummary(edit) : editName(edit.type)}</strong>{where ? <span className="vi-edit-where">{where}</span> : null}
     {edit.type === 'speed' ? <Chips label="속도" values={SPEEDS} value={edit.params.factor ?? 1} text={speedLabel} disabled={quick.disabled} onPick={factor => quick.onChange(edit, { factor })}/> : null}
     {edit.type === 'audio' ? <Chips label="소리 크기" values={VOLUMES} value={edit.params.volume ?? 1} text={volumeLabel} disabled={quick.disabled} onPick={volume => quick.onChange(edit, { volume })}/> : null}
     {edit.why ? <span className="vi-edit-why" title={edit.why}>{edit.why}</span> : null}
-    <button type="button" className="vi-edit-tool" data-labelled="true" disabled={quick.disabled} title={`${removes ? '삭제한 장면을 다시 넣습니다' : '이 편집을 지웁니다'} (Delete)`} onClick={() => quick.onRemove(edit)}>{removes ? <RotateCcw size={14}/> : <Trash2 size={14}/>}<span>{removes ? '되살리기' : '지우기'}</span></button>
+    {several && place ? <button type="button" className="vi-edit-tool" data-labelled="true" disabled={quick.disabled} title="이 자리에서 삭제한 장면만 다시 넣습니다 (Delete)" onClick={() => quick.onRestore(edit, place)}><RotateCcw size={14}/><span>이 자리 되살리기</span></button> : null}
+    <button type="button" className="vi-edit-tool" data-labelled="true" disabled={quick.disabled} title={`${removes ? several ? `${edit.sourceRanges.length}곳을 모두 다시 넣습니다` : '삭제한 장면을 다시 넣습니다' : '이 편집을 지웁니다'}${several && place ? '' : ' (Delete)'}`} onClick={() => quick.onRemove(edit)}>{removes ? <RotateCcw size={14}/> : <Trash2 size={14}/>}<span>{removes ? several ? '모두 되살리기' : '되살리기' : '지우기'}</span></button>
     <button type="button" className="vi-edit-tool" aria-label="편집 선택 해제" title="선택 해제 (Esc)" onClick={() => quick.onSelect(null)}><X size={14}/></button>
   </div>;
 }
 
-/** Whether the row belongs to one caption or edit, so the time fields make room for its settings. */
-export const inspects = (quick: QuickEdit) => Boolean(quick.caption.open || quick.selected);
+/** Which pauses to take out. The timeline shows every one of them before anything is cut. */
+function PauseFields({ pauses, scoped, disabled }: { pauses: PauseTool; scoped: boolean; disabled: boolean }) {
+  const state = pauses.blocked || (pauses.measuring ? '소리를 분석하는 중입니다.' : '');
+  // Shortcuts leave the slider alone, so it hands these two on itself.
+  const sliderKey = (event: KeyboardEvent) => { const action = event.key === 'Enter' ? pauses.onCut : event.key === 'Escape' ? pauses.onClose : null; if (action && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation(); action(); } };
+  return <div className="vi-edit-inspector vi-pause-fields" role="group" aria-label="무음 자르기" onKeyDown={sliderKey}>
+    <AudioLines size={15} aria-hidden="true"/><strong>{scoped ? '선택 구간 무음' : '무음 자르기'}</strong>
+    {state ? <span className="vi-edit-why" role="status">{state}</span> : <>
+      <span className="vi-pause-length"><Chips label="가장 짧은 무음" values={PAUSE_LENGTHS} value={pauses.minFrames} text={frames => `${frames / 30}초`} disabled={disabled} onPick={pauses.onMinFrames}/><span>이상</span></span>
+      <label className="vi-pause-quiet" title="이 크기보다 작은 소리를 무음으로 봅니다. 소리 위의 가는 선이 기준입니다. 두 번 누르면 자동으로 찾은 값으로 돌아갑니다."><span>소리 기준</span><input type="range" min={-QUIET_SHIFT} max={QUIET_SHIFT} step={1} value={pauses.shift} disabled={disabled} aria-label="무음으로 볼 소리 크기" aria-valuetext={`${pauses.quiet} dB`} onChange={event => pauses.onShift(Number(event.target.value))} onDoubleClick={() => pauses.onShift(0)}/><output>{pauses.quiet} dB</output></label>
+      <span className="vi-pause-result" role="status" title={pauses.count ? `${duration(pauses.frames)} 짧아집니다` : undefined}>{pauses.count ? <><strong>{pauses.count}곳</strong> · −{duration(pauses.frames)}</> : pauses.found.length ? '모두 남깁니다' : '자를 무음이 없습니다'}</span>
+      <button type="button" className="vi-edit-save" disabled={disabled || !pauses.count} title="표시한 곳을 한 번에 뺍니다. 되돌리기 한 번이면 돌아옵니다." onClick={pauses.onCut}>자르기<kbd aria-hidden="true">Enter</kbd></button>
+    </>}
+    <button type="button" className="vi-edit-tool" aria-label="무음 자르기 닫기" title="닫기 (Esc)" onClick={pauses.onClose}><X size={14}/></button>
+  </div>;
+}
+
+/** Whether the row belongs to one caption, edit or tool, so the time fields make room for its settings. */
+export const inspects = (quick: QuickEdit) => Boolean(quick.caption.open || quick.selected || quick.pauses.open);
 
 export function EditInspector({ quick }: { quick: QuickEdit }) {
-  const { caption, selected } = quick;
+  const { caption, selected, pauses } = quick;
+  if (pauses.open) return <PauseFields pauses={pauses} scoped={Boolean(quick.range)} disabled={quick.disabled}/>;
   if (caption.open) return <CaptionFields key={caption.open.id === null ? 'new' : selected?.key} caption={caption.open} editor={caption} disabled={quick.disabled} focusToken={quick.captionFocus}/>;
   return selected ? <EditFields edit={selected} quick={quick}/> : null;
 }
@@ -93,6 +114,7 @@ export function EditTools({ quick }: { quick: QuickEdit }) {
       <Tool label="앞 자르기" keys="Q" hint={quick.before ? `재생 위치 앞 ${duration(quick.before.frameOut - quick.before.frameIn)}를 뺍니다${why}` : '재생 위치 앞에 자를 장면이 없습니다'} icon={<ArrowLeftToLine size={14}/>} disabled={disabled || !quick.before} onClick={quick.onCutBefore}/>
       <Tool label="뒤 자르기" keys="W" hint={quick.after ? `재생 위치부터 ${duration(quick.after.frameOut - quick.after.frameIn)}를 뺍니다${why}` : '재생 위치 뒤에 자를 장면이 없습니다'} icon={<ArrowRightToLine size={14}/>} disabled={disabled || !quick.after} onClick={quick.onCutAfter}/>
     </>}
+    <Tool label="무음 자르기" hint={quick.levels === null ? '소리가 없는 영상입니다' : `${range ? '선택 구간' : '영상'}에서 말이 멈춘 곳을 찾아 보여 줍니다${why}`} icon={<AudioLines size={14}/>} disabled={disabled || quick.levels === null} onClick={() => { quick.onSelect(null); quick.pauses.onOpen(); }}/>
     <i aria-hidden="true"/>
     <Tool label="자막" keys="T" hint={range ? `선택 구간에 자막 넣기${why}` : `재생 위치에 자막 넣기${why}`} icon={<Captions size={14}/>} disabled={disabled} onClick={quick.onCaption}/>
     <Tool label="속도" hint={`${scope}의 재생 속도를 바꿉니다${why}`} icon={<Gauge size={14}/>} disabled={disabled} onClick={() => setPanel('speed')}/>

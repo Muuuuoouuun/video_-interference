@@ -16,6 +16,7 @@ import { validateRenderSelection } from './render-validation.mjs';
 import { prepareRequestContextBundle } from './context-bundle.mjs';
 import { isVisualOp, visualLayerId } from '../../packages/core/layer-snapshot.mjs';
 import { SOURCE_STRIP_CELLS, prepareFilmstrip, readFilmstripCache } from './filmstrip.mjs';
+import { scanVideo } from './video-scan.mjs';
 import { prepareFeedbackExport, selectFeedbackComments } from './feedback-export.mjs';
 import { storeSceneCuts } from './overview.mjs';
 import { preparePremiereExport } from './premiere-export.mjs';
@@ -58,6 +59,7 @@ const requestTasks = new Set();
 const renderTasks = new Map();
 const initializationTasks = new Set();
 const filmstripTasks = new Map();
+const scanTasks = new Map();
 const feedbackExportTasks = new Map();
 let premiereExportInFlight = false;
 /** The combined-MP4 export in progress. It is separate from version renders, so clips and feedback stay editable. */
@@ -567,6 +569,15 @@ function sourceFilmstrip() {
   return filmstrip(data.state, { id: asset.id, mediaUrl: asset.mediaUrl, durationFrames: asset.durationFrames, cells: SOURCE_STRIP_CELLS });
 }
 
+/** What was measured about the original. Every draft plays the same file, so one answer serves them all. */
+async function sourceScan() {
+  requireProject(); const workspace = data.state, { id } = workspace.asset;
+  let task = scanTasks.get(id);
+  if (!task) { task = scanVideo({ data, storage: storageRoot }).finally(() => scanTasks.delete(id)); scanTasks.set(id, task); }
+  const scan = await task; assertWorkspace(workspace);
+  return scan;
+}
+
 async function filmstrip(workspace, { id: versionId, mediaUrl, durationFrames, cells }) {
   const videoPath = data.files[mediaUrl.split('/').at(-1)]?.path;
   if (!videoPath) throw fail('이 버전의 영상 파일을 찾지 못했습니다.', 404);
@@ -743,6 +754,7 @@ async function handleRequest(req, res) {
     if (req.method === 'POST' && path === '/api/feedback-exports') { const { input, workspace } = await projectBody(req); return json(res, 200, await exportFeedback(input, workspace)); }
     if (req.method === 'POST' && path === '/api/premiere-exports') { const { input, workspace } = await projectBody(req); return json(res, 200, await exportPremiere(input, workspace)); }
     if (req.method === 'GET' && path === '/api/filmstrip') return json(res, 200, await sourceFilmstrip());
+    if (req.method === 'GET' && path === '/api/scan') return json(res, 200, await sourceScan());
     const filmstripMatch = path.match(/^\/api\/versions\/([\w-]+)\/filmstrip$/);
     if (req.method === 'GET' && filmstripMatch) return json(res, 200, await versionFilmstrip(filmstripMatch[1]));
     const layersMatch = path.match(/^\/api\/versions\/([\w-]+)\/layers$/);
@@ -820,14 +832,14 @@ async function handleRequest(req, res) {
     }
     if (req.method === 'POST' && path === '/api/edit-plans/ask') {
       if (!req.headers.origin) throw fail('편집안 요청의 출처를 확인할 수 없습니다.', 403);
-      const { input, workspace } = await projectBody(req), { versionId, wish = '', voice = false } = input ?? {};
-      if (Object.keys(input ?? {}).some(key => !['versionId', 'wish', 'voice'].includes(key)) || typeof wish !== 'string' || wish.length > 1000 || typeof voice !== 'boolean') throw fail('편집안 요청 형식이 유효하지 않습니다.');
+      const { input, workspace } = await projectBody(req), { versionId, wish = '', voice = false, scan = false } = input ?? {};
+      if (Object.keys(input ?? {}).some(key => !['versionId', 'wish', 'voice', 'scan'].includes(key)) || typeof wish !== 'string' || wish.length > 1000 || typeof voice !== 'boolean' || typeof scan !== 'boolean') throw fail('편집안 요청 형식이 유효하지 않습니다.');
       const version = readyVersion({ versions: drafts.withEdits(workspace) }, versionId);
       if (!version) throw fail('편집안을 적용할 버전을 찾지 못했습니다.', 404);
       if (!planModelName()) throw fail('연결된 AI 모델이 없습니다. 글을 복사해 쓰는 AI에 보내 주세요.', 409);
       const controller = new AbortController(), disconnected = () => { if (!res.writableFinished) controller.abort(new DOMException('편집안 요청을 취소했습니다.', 'AbortError')); };
       res.once('close', disconnected);
-      try { return json(res, 200, { answer: await askForPlan(planBrief(workspace, version, { wish, voice }).text, { signal: controller.signal }) }); }
+      try { return json(res, 200, { answer: await askForPlan(planBrief(workspace, version, { wish, voice, scan: scan ? await sourceScan() : undefined }).text, { signal: controller.signal }) }); }
       finally { res.off('close', disconnected); }
     }
     const draftMatch = path.match(/^\/api\/drafts\/([\w-]+)$/);
