@@ -36,7 +36,7 @@ test('parts show the same picture at every frame as one run over the whole file'
   const info = await ingest(at(name), join(folder, 'proxy.mp4'), join(folder, 'thumb.jpg')), asset = { ...info, width: 320, height: 180 };
   assert.ok(info.durationFrames > 700);
   const options = { asset, sourcePath: at(name), ops: EDITS(info.durationFrames) };
-  const parts = await renderVideo({ ...options, outputPath: join(folder, 'parts.mp4'), workingDirectory: join(folder, 'jobs', 'a') }), whole = await renderVideo({ ...options, outputPath: join(folder, 'whole.mp4'), workingDirectory: join(folder, 'jobs', 'b'), sceneScoresPath: join(folder, 'scores.txt') });
+  const parts = await renderVideo({ ...options, outputPath: join(folder, 'parts.mp4'), workingDirectory: join(folder, 'jobs', 'a') }), whole = await renderVideo({ ...options, outputPath: join(folder, 'whole.mp4'), workingDirectory: join(folder, 'jobs', 'b'), atOnce: true });
   assert.ok(parts.diagnostics.parts >= 4, 'it was put together from parts'); assert.equal(whole.diagnostics.parts, undefined);
   const [left, right] = await Promise.all([numbers(join(folder, 'parts.mp4')), numbers(join(folder, 'whole.mp4'))]);
   assert.equal(left.length, parts.durationFrames); assert.ok(new Set(left).size > 150, 'the numbers can be read'); assert.deepEqual(left, right);

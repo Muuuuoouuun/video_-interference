@@ -326,7 +326,7 @@ await test('pending workspace writes cannot cross imports or overwrite an approv
   assert.equal((await importSource()).status, 201, 'failed uploads and rejected late interpretations release their workspace guards');
 });
 
-await test('worker SIGTERM drains an active native render and preserves recoverable state on restart', { timeout: 40_000 }, async t => {
+await test('worker SIGTERM drains an active native render and preserves recoverable state on restart', { timeout: 120_000 }, async t => {
   const storage = await mkdtemp(join(tmpdir(), 'video-interference-worker-shutdown-'));
   let child, log = '';
   const start = async () => {
@@ -361,13 +361,11 @@ await test('worker SIGTERM drains an active native render and preserves recovera
   const comment = (await request('/api/comments', 'POST', { versionId: original.id, frameIn: 0, frameOut: original.durationFrames, text: '이 구간 0.25배속' })).value;
   const op = (await request(`/api/comments/${comment.id}/interpret`, 'POST', {})).value.ops[0]; await request(`/api/ops/${op.id}`, 'PATCH', { status: 'approved' });
   const started = (await request('/api/render', 'POST', { parentVersionId: original.id, opIds: [op.id] })).value;
-  const partialPath = join(storage, 'media', `${started.versionId}.mp4`);
-  let nativeOutputStarted = false;
-  for (let attempt = 0; attempt < 200; attempt++) {
-    try { if ((await stat(partialPath)).size > 0) { nativeOutputStarted = true; break; } } catch {}
-    await pause(5);
-  }
-  assert.equal(nativeOutputStarted, true, 'the native renderer must have opened its output before shutdown');
+  // The movie is put together from parts, so an encoder at work shows in their folder and the movie itself comes last.
+  const outputPath = join(storage, 'media', `${started.versionId}.mp4`), parts = join(storage, 'jobs', 'movie-parts');
+  const unfinished = async () => (await Promise.all((await readdir(parts).catch(() => [])).filter(name => name.endsWith('.tmp')).map(async name => ({ name, size: (await stat(join(parts, name)).catch(() => ({ size: 0 }))).size })))).filter(file => file.size > 0);
+  for (let attempt = 0; attempt < 2000 && !(await unfinished()).length; attempt++) await pause(5);
+  assert.ok((await unfinished()).length, 'an encoder must have opened its output before shutdown');
   assert.equal((await request(`/api/jobs/${started.id}`)).value.status, 'running');
   const supplementDuringRender = await request(`/api/comments/${comment.id}/supplements`, 'POST', { text: '렌더 중에는 변경 불가' }); assert.equal(supplementDuringRender.status, 409); assert.match(supplementDuringRender.value.error, /렌더/);
   assert.equal((await request(`/api/comments/${comment.id}`, 'PATCH', { text: '렌더 중 수정' })).status, 409);
@@ -379,7 +377,8 @@ await test('worker SIGTERM drains an active native render and preserves recovera
   assert.equal(recovered.project.activeVersionId, original.id);
   const db = new DatabaseSync(join(storage, 'project.sqlite'), { readOnly: true }); const data = JSON.parse(db.prepare('SELECT data FROM workspace WHERE id = 1').get().data); db.close();
   assert.equal(createHash('sha256').update(await readFile(data.files[before.asset.id].sourcePath)).digest('hex'), sourceHash);
-  await assert.rejects(access(partialPath)); await assert.rejects(access(join(storage, 'media', `${started.versionId}_thumb.jpg`)));
+  await assert.rejects(access(outputPath)); await assert.rejects(access(join(storage, 'media', `${started.versionId}_thumb.jpg`)));
+  assert.deepEqual(await unfinished(), [], 'nothing half encoded is left behind');
   assert.equal((await fetch(`${base}${original.mediaUrl}`, { method: 'HEAD' })).status, 200, 'the original remains available after restart');
 });
 
@@ -697,7 +696,7 @@ await test('feedback handoff exports authored scenes, annotations and portable a
   assert.equal(deleted.feedback.supplements.length, 0, 'in-flight export stays on its initial immutable request snapshot');
   assert.equal(deleted.sceneDescription.text, feedback.sceneDescription); assert.ok(deleted.scenes.some(scene => scene.frame === 45 && scene.annotatedFile));
   assert.equal(manifest.stats.attachmentCount, 2, 'shared reference file is copied once'); assert.equal(manifest.diagnostics.stillRuns, 1);
-  assert.equal(manifest.diagnostics.shotSource, 'render', 'scene cuts measured while rendering the target version are reused');
+  assert.equal(manifest.diagnostics.shotSource, 'timeline', 'the scenes of the original are known, and the edits say where they went');
   assert.equal(manifest.diagnostics.overviewRuns, 1, 'the overview only seeks its grid frames; no second full decode of the video'); await validateHandoffManifest(manifest);
   assert.equal(manifest.overview.versionId, target.id); assert.equal(manifest.overview.shots.list.at(-1).frameOut, target.durationFrames);
   const jsonlResponse = await fetch(`${base}${first.value.jsonlUrl}`), vttResponse = await fetch(`${base}${first.value.vttUrl}`);

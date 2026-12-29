@@ -68,7 +68,7 @@ test('an image is laid where the preview shows it, for exactly its frames, in pa
   const asset = { durationFrames: 120, fps: 30, width: 320, height: 180, hasAudio: false, audioOffsetSeconds: 0 }, image = clip({ kind: 'image', hasAudio: false, path: at('tall.png'), frameIn: 31, frameOut: 77, region: { x: 0.5, y: 0.5, w: 0.5, h: 0.5 } });
   // Contained in the lower right quarter: 45 by 90 in the middle of 160 by 90.
   const place = await placeClipImage(image, asset, at('cache')); assert.deepEqual([place.x, place.y], [218, 90]); assert.equal((await placeClipImage(image, asset, at('cache'))).path, place.path);
-  const options = { asset, sourcePath: at('plain.mp4'), ops: [], clips: [image], workingDirectory: at('jobs', 'a') }, parts = await renderVideo({ ...options, outputPath: at('parts.mp4') }); assert.ok(parts.diagnostics.parts); await renderVideo({ ...options, outputPath: at('whole.mp4'), sceneScoresPath: at('scores.txt') });
+  const options = { asset, sourcePath: at('plain.mp4'), ops: [], clips: [image], workingDirectory: at('jobs', 'a') }, parts = await renderVideo({ ...options, outputPath: at('parts.mp4') }); assert.ok(parts.diagnostics.parts); await renderVideo({ ...options, outputPath: at('whole.mp4'), atOnce: true });
   for (const name of ['parts.mp4', 'whole.mp4']) {
     const raw = at(`${name}.rgb`); await run(ffmpegPath, ['-y', '-v', 'error', '-i', at(name), '-f', 'rawvideo', '-pix_fmt', 'rgb24', raw]); const data = await readFile(raw), red = (frame, x, y) => data[(frame * 180 * 320 + y * 320 + x) * 3];
     for (const [frame, shown] of [[30, false], [31, true], [76, true], [77, false]]) assert.equal(red(frame, 240, 135) > 150, shown, `${name} at ${frame}`);

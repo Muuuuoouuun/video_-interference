@@ -25,3 +25,14 @@ export async function mapLimit(items, limit, task, signal) {
   if (failed) throw failure;
   return results;
 }
+
+/** Waits for something that does not end when `signal` is aborted, but no longer than until then. */
+export function unlessAborted(promise, signal) {
+  if (!promise || !signal) return promise;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}

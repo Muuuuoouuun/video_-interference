@@ -31,9 +31,9 @@ async function videoStat(videoPath) {
 
 const cutsPathFor = (directory, videoPath, source, durationFrames) => join(directory, `cuts-${createHash('sha256').update(JSON.stringify({ method: 'ffmpeg-scene-score', filter: sceneScoreFilter('scores'), threshold: SHOT_THRESHOLD, durationFrames, path: resolve(videoPath), size: source.size, modified: source.mtimeMs, changed: source.ctimeMs })).digest('hex')}.json`);
 
-/** Persists cuts measured while the version file was being written (import or render), keyed to that exact file. */
-export async function storeSceneCuts({ videoPath, durationFrames, scores, directory, source }) {
-  const cuts = parseSceneScores(scores, durationFrames), path = cutsPathFor(directory, videoPath, await videoStat(videoPath), durationFrames);
+/** Keeps the cuts of a version file for its overview: from the scores measured while it was written, or already known ones. */
+export async function storeSceneCuts({ videoPath, durationFrames, scores, cuts = parseSceneScores(scores, durationFrames), directory, source }) {
+  const path = cutsPathFor(directory, videoPath, await videoStat(videoPath), durationFrames);
   await mkdir(directory, { recursive: true });
   const partial = `${path}.${process.pid}.partial`;
   await writeFile(partial, JSON.stringify({ method: 'ffmpeg-scene-score', threshold: SHOT_THRESHOLD, source, durationFrames, cuts })); await rename(partial, path);

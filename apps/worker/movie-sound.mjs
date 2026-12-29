@@ -39,18 +39,26 @@ export function soundPieces(samples) {
   });
 }
 
+const listOf = ({ key, directory }) => join(directory, `${key}.json`);
+/** The pieces as `joinMovie` takes them, and the names of the files in use. */
+const answer = (list, { key, directory }) => ({ sound: list.map(({ name, from, to }) => ({ path: join(directory, name), from, to })), names: [`${key}.json`, ...list.map(piece => piece.name)] });
+
+/** A sound with this key when all of it was made before, or null. */
+export async function keptSound({ key, directory }) {
+  const path = listOf({ key, directory }), list = await isKept(path) && await readFile(path, 'utf8').then(JSON.parse, () => null);
+  return list && (await Promise.all(list.map(piece => isKept(join(directory, piece.name))))).every(Boolean) ? answer(list, { key, directory }) : null;
+}
+
 /**
  * Mixes a sound once and encodes it in pieces side by side. A piece is named after the very samples it was made from,
  * so after a change only what sounds different is encoded again. `key` names everything the mix depends on: with the
  * same key nothing is even mixed. `tool` is the FFmpeg in use, whose streams may not join with those of another one.
- * Answers the pieces as `joinMovie` takes them, and the names of the files in use.
  */
-export async function writeSound({ args, filters, label, samples, key, tool, directory, onProgress, signal }) {
-  const listPath = join(directory, `${key}.json`), answer = list => ({ sound: list.map(({ name, from, to }) => ({ path: join(directory, name), from, to })), names: [`${key}.json`, ...list.map(piece => piece.name)] });
-  const known = await isKept(listPath) && await readFile(listPath, 'utf8').then(JSON.parse, () => null);
-  if (known && (await Promise.all(known.map(piece => isKept(join(directory, piece.name))))).every(Boolean)) return { ...answer(known), encoded: 0 };
+export async function writeSound({ args, filters, label, samples, key, tool, directory, atOnce = availableParallelism(), quiet = true, onStart, onProgress, signal }) {
+  const known = await keptSound({ key, directory });
+  if (known) return { ...known, encoded: 0 };
 
-  const pieces = soundPieces(samples), atOnce = Math.max(1, availableParallelism()), encoding = new Set(), controller = new AbortController();
+  const pieces = soundPieces(samples), listPath = listOf({ key, directory }), encoding = new Set(), controller = new AbortController();
   const stop = () => controller.abort(signal.reason);
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
   let position = 0, done = 0, encoded = 0;
@@ -65,7 +73,7 @@ export async function writeSound({ args, filters, label, samples, key, tool, dir
     if (await isKept(path)) return;
     const partial = `${path}.${randomUUID()}.tmp`;
     try {
-      await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...RAW, '-i', 'pipe:0', ...MOVIE_SOUND, '-f', 'mp4', partial], { input, quiet: true, signal: controller.signal });
+      await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', ...RAW, '-i', 'pipe:0', ...MOVIE_SOUND, '-f', 'mp4', partial], { input, onStart, quiet, signal: controller.signal });
       await rename(partial, path); encoded++;
     } catch (error) { await rm(partial, { force: true }); throw error; }
   };
@@ -82,7 +90,7 @@ export async function writeSound({ args, filters, label, samples, key, tool, dir
     return encoding.size >= atOnce ? Promise.race(encoding).catch(() => {}) : undefined;
   };
   try {
-    await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', ...args, '-filter_complex', filters.join(';'), '-map', `[${label}]`, '-vn', ...RAW, 'pipe:1'], { onOutput: take, quiet: true, signal: controller.signal });
+    await run(ffmpegPath, ['-hide_banner', '-loglevel', 'error', ...args, '-filter_complex', filters.join(';'), '-map', `[${label}]`, '-vn', ...RAW, 'pipe:1'], { onOutput: take, onStart, quiet, signal: controller.signal });
     if (position < (samples - MISSING) * BYTES) throw new Error(`소리의 길이가 맞지 않습니다: 예상 ${samples}, 실제 ${position / BYTES}`);
     for (const piece of pieces) if (!piece.full) { piece.samples ??= Buffer.alloc((piece.end - piece.start) * BYTES); piece.full = true; finish(piece); }
     await Promise.all(encoding); controller.signal.throwIfAborted();
@@ -93,5 +101,5 @@ export async function writeSound({ args, filters, label, samples, key, tool, dir
   // Packets are counted from the start of the piece's own file.
   const list = pieces.map(({ name, first, from, to }) => ({ name, from: from - first, to: to - first })), partial = `${listPath}.${randomUUID()}.tmp`;
   await writeFile(partial, JSON.stringify(list)); await rename(partial, listPath);
-  return { ...answer(list), encoded };
+  return { ...answer(list, { key, directory }), encoded };
 }

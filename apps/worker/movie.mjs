@@ -6,9 +6,9 @@ import { clipGraph, clipPlace, openSequence, shownDuring } from './clip-graph.mj
 import { ffmpegPath, ffprobePath, run } from './media-process.mjs';
 import { GROUP_FRAMES, movieGroups } from './movie-groups.mjs';
 import { movieParts, withinPart } from './movie-parts.mjs';
-import { isKept, MOVIE_SOUND, writeSound } from './movie-sound.mjs';
+import { isKept, keptSound, MOVIE_SOUND, writeSound } from './movie-sound.mjs';
 import { joinMovie } from './mp4-join.mjs';
-import { mapLimit } from './parallel.mjs';
+import { mapLimit, unlessAborted } from './parallel.mjs';
 
 const FPS = 30, SOUND_RATE = 48_000, RENDERER = 'movie-parts-v1';
 /** Closed groups of pictures at fixed places. Each can be taken out of a file on its own, and a player finds any picture quickly. */
@@ -69,8 +69,8 @@ function partRecipe(part, { asset, source, graphics, clips }) {
   };
 }
 
-async function encodePart(part, { asset, source, graphics, clips, path, threads, signal, onProgress }) {
-  const { frames, scenes, gap } = part, size = `scale=${asset.width}:${asset.height},setsar=1`, filters = [];
+async function encodePart(part, { asset, source, graphics, clips }, { threads, quiet = true, onStart, signal, onProgress }) {
+  const { path, frames, scenes, gap } = part, size = `scale=${asset.width}:${asset.height},setsar=1`, filters = [];
   const from = gap ? 0 : Math.min(...scenes.map(scene => scene.from)), to = gap ? 1 : Math.max(...scenes.map(scene => scene.to));
   const opened = openPictures(source.path, source.clock, source.clock.first, from, to, 0), args = [...opened.args];
   // Black is painted over a picture of the original, so an inserted stretch has its colour properties too.
@@ -102,15 +102,16 @@ async function encodePart(part, { asset, source, graphics, clips, path, threads,
   }
   const partial = `${path}.${randomUUID()}.tmp`;
   try {
-    const report = await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-copyts', ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames), ...MOVIE_ENCODER, '-threads', String(threads), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial], { durationSeconds: frames / FPS, onProgress, quiet: true, signal });
+    const report = await run(ffmpegPath, ['-y', '-hide_banner', '-loglevel', 'error', '-copyts', ...args, '-filter_complex', filters.join(';'), '-map', `[${picture}]`, '-an', '-frames:v', String(frames), ...MOVIE_ENCODER, '-threads', String(threads), '-progress', 'pipe:1', '-nostats', '-f', 'mp4', partial], { durationSeconds: frames / FPS, onProgress, onStart, quiet, signal });
     const written = Number(report.match(/frame=\s*(\d+)(?![\s\S]*frame=)/)?.[1]);
     if (written !== frames) throw new Error(`영상 조각의 길이가 맞지 않습니다: 예상 ${frames}, 실제 ${written}`);
     await rename(partial, path);
   } catch (error) { await rm(partial, { force: true }); throw error; }
 }
 
-/** Removes the parts that were not used for the longest time, and what an interrupted export left behind. */
-async function tidy(directory, used) {
+/** Removes the parts that were not used for the longest time, and what an interrupted export left behind. This movie's own parts stay. */
+export async function tidyMovie({ parts, mix, directory }) {
+  const used = new Set([...parts.map(part => part.name), ...(await keptSound(mix))?.names ?? []]);
   const files = await Promise.all((await readdir(directory)).map(async name => { try { const { size, mtimeMs } = await stat(join(directory, name)); return { name, size, age: Date.now() - mtimeMs }; } catch { return null; } }));
   let room = KEPT_BYTES;
   for (const file of files.filter(Boolean).sort((left, right) => left.age - right.age)) {
@@ -121,13 +122,11 @@ async function tidy(directory, used) {
 }
 
 /**
- * Writes the finished MP4 from parts, several at a time. A part that was encoded before is used again as it is, so an
- * export after a small change only encodes what changed. `copy` is a file with every picture of the original, encoded
- * as MOVIE_ENCODER says: whatever no edit touches is taken from it, so a first export only encodes what was edited.
- * Answers null when the original has to be read from its start.
- * `mostAtOnce` sets how many parts are encoded side by side; by default the number of cores decides.
+ * What an MP4 is put together from and where that is kept. Nothing is encoded, so it can be asked after every edit.
+ * `copy` is a file with every picture of the original, encoded as MOVIE_ENCODER says: whatever no edit touches is taken
+ * from it, so even a first export only encodes what was edited. Null when the original has to be read from its start.
  */
-export async function writeMovie({ asset, sourcePath, copy, timelineMap, sequence, graphics, clips, sound, directory, outputPath, mostAtOnce, onProgress, signal }) {
+export async function planMovie({ asset, sourcePath, copy, timelineMap, sequence, graphics, clips, sound, directory, signal }) {
   const shown = clips.filter(clip => clip.kind !== 'audio');
   const [clock, version, ...laid] = await Promise.all([pictureClock(sourcePath, { signal }), toolVersion(), ...shown.map(clip => clip.picture ? null : pictureClock(clip.path, { signal }))]);
   if (!clock || laid.some((item, index) => !item && !shown[index].picture)) return null;
@@ -147,14 +146,33 @@ export async function writeMovie({ asset, sourcePath, copy, timelineMap, sequenc
     const name = `${digest([version, partRecipe(placed, context)])}.mp4`;
     return { ...placed, name, path: join(directory, name) };
   });
-  const parts = film.filter(part => !part.copy);
-  const frames = sequence.frames, opened = openSequence(sequence, { video: null, audio: 'outa' }), graph = clipGraph(clips, { durationFrames: frames, firstInput: 1, video: null, audio: opened.audio });
+  const { frames } = sequence, opened = openSequence(sequence, { video: null, audio: 'outa' }), graph = clipGraph(clips, { durationFrames: frames, firstInput: 1, video: null, audio: opened.audio });
   const heard = await Promise.all(clips.map(async ({ path, trimIn, frameIn, frameOut, volume, originalVolume, fadeIn, fadeOut, hasAudio, channels }) => [await identity(path), trimIn, frameIn, frameOut, volume, originalVolume, fadeIn, fadeOut, hasAudio, channels]));
   const mix = { args: [...sound.input, ...graph.args], filters: [...sound.filters(timelineMap), ...opened.filters, ...graph.filters], label: graph.audio, samples: frames * SOUND_RATE / FPS, key: digest([version, RENDERER, MOVIE_SOUND, frames, sound.key, timelineMap, sequence.gaps, heard]), tool: version, directory };
-
   // Two scenes can look the same, and then one file serves both.
-  const missing = [];
-  for (const part of new Map(parts.map(item => [item.name, item])).values()) if (!await isKept(part.path)) missing.push(part);
+  const parts = [...new Map(film.filter(part => !part.copy).map(part => [part.name, part])).values()];
+  return { film, parts, frames, mix, context, directory };
+}
+
+/** The parts of a plan that nobody has encoded yet, and whether its sound is still to be made. */
+export async function missingOf({ parts, mix }) {
+  const [kept, sound] = await Promise.all([Promise.all(parts.map(part => isKept(part.path))), keptSound(mix)]);
+  return { parts: parts.filter((_, index) => !kept[index]), sound: !sound };
+}
+/** Encodes one part into the folder where every later export finds it. */
+export const makePart = ({ context }, part, options) => encodePart(part, context, options);
+export const makeSound = ({ mix }, options) => writeSound({ ...mix, ...options });
+
+/**
+ * Writes the finished MP4 from parts, several at a time. A part that was encoded before is used again as it is, so an
+ * export after a small change only encodes what changed. Answers null when the original has to be read from its start.
+ * `mostAtOnce` sets how many parts are encoded side by side; by default the number of cores decides. `begun` answers for
+ * a name whether that part is just being made elsewhere: a promise that says if it was finished, or null.
+ */
+export async function writeMovie({ outputPath, mostAtOnce, begun = () => null, onProgress, signal, ...inputs }) {
+  const plan = await planMovie({ ...inputs, signal });
+  if (!plan) return null;
+  const { asset } = inputs, { film, parts, frames } = plan, { parts: missing } = await missingOf(plan);
   const work = missing.reduce((sum, part) => sum + part.frames, 0), total = work + SOUND_WORK * frames, done = new Map();
   const report = (what, share, size = what.frames) => { done.set(what, size * share); onProgress?.(0.97 * [...done.values()].reduce((sum, value) => sum + value, 0) / total); };
   // Every long part may use all cores: the last one is alone, and a first export then takes about as long as one run would.
@@ -165,10 +183,13 @@ export async function writeMovie({ asset, sourcePath, copy, timelineMap, sequenc
   if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
   let soundtrack;
   try {
-    const tasks = [
-      mapLimit(missing, atOnce, async (part, _, partSignal) => { await encodePart(part, { ...context, path: part.path, threads: short ? 2 : cores, signal: partSignal, onProgress: share => report(part, share) }); report(part, 1); }, controller.signal),
-      writeSound({ ...mix, signal: controller.signal, onProgress: share => report('sound', share, SOUND_WORK * frames) }),
-    ];
+    const encode = async (part, _, partSignal) => {
+      const progress = share => report(part, share);
+      if (!await unlessAborted(begun(part.name, progress), partSignal)) await makePart(plan, part, { threads: short ? 2 : cores, signal: partSignal, onProgress: progress });
+      report(part, 1);
+    };
+    const mixSound = async progress => { await unlessAborted(begun(plan.mix.key, progress), controller.signal); return makeSound(plan, { signal: controller.signal, onProgress: progress }); };
+    const tasks = [mapLimit(missing, atOnce, encode, controller.signal), mixSound(share => report('sound', share, SOUND_WORK * frames))];
     // The first failure stops the other side; both have ended before anything is cleaned up.
     for (const task of tasks) task.catch(error => controller.abort(error));
     const results = await Promise.allSettled(tasks), failure = results.find(result => result.status === 'rejected');
@@ -179,6 +200,6 @@ export async function writeMovie({ asset, sourcePath, copy, timelineMap, sequenc
   // Parts that do not fit together are refused, and the caller then makes the movie in one run.
   await joinMovie({ pieces: film.map(({ path, copy: { from, to } = {} }) => ({ path, from, to })), sound: soundtrack.sound, outputPath, signal, onProgress: share => onProgress?.(0.97 + 0.02 * share) });
   onProgress?.(0.99);
-  await tidy(directory, new Set([...parts.map(part => part.name), ...soundtrack.names])).catch(() => {});
-  return { parts: parts.length, encodedParts: missing.length, encodedFrames: work, encodedSounds: soundtrack.encoded, copiedFrames: frames - parts.reduce((sum, part) => sum + part.frames, 0) };
+  await tidyMovie(plan).catch(() => {});
+  return { parts: parts.length, encodedParts: missing.length, encodedFrames: work, encodedSounds: soundtrack.encoded, copiedFrames: film.reduce((sum, part) => sum + (part.copy ? part.frames : 0), 0) };
 }

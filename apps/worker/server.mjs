@@ -10,6 +10,7 @@ import { openStore } from './store.mjs';
 import { readJsonBody as bodyJson } from './request-body.mjs';
 import { COPY_ENCODER, ingest, renderVideo, mapToSource, mapToOutput, probe, run, ffmpegPath, shutdownMediaProcesses, warmGraphics } from './engine.mjs';
 import { MOVIE_ENCODER } from './movie.mjs';
+import { createMovieAhead } from './movie-ahead.mjs';
 import { interpret, interpretLocal, interpreterMode } from './interpreter.mjs';
 import { validateDrawings } from './drawings.mjs';
 import { groupDrawings } from '../../packages/core/drawing-anchors.mjs';
@@ -19,7 +20,8 @@ import { isVisualOp, visualLayerId } from '../../packages/core/layer-snapshot.mj
 import { SOURCE_STRIP_CELLS, prepareFilmstrip, readFilmstripCache } from './filmstrip.mjs';
 import { scanVideo } from './video-scan.mjs';
 import { prepareFeedbackExport, selectFeedbackComments } from './feedback-export.mjs';
-import { storeSceneCuts } from './overview.mjs';
+import { storedSceneCuts, storeSceneCuts } from './overview.mjs';
+import { sceneChanges } from '../../packages/core/live-version.mjs';
 import { preparePremiereExport } from './premiere-export.mjs';
 import { FEEDBACK_CATEGORIES } from '../../packages/core/feedback-category.mjs';
 import { IMAGE_ATTACHMENT_LIMIT, VOICE_MAX_BYTES, VOICE_MAX_SECONDS } from '../../packages/core/comment-attachments.mjs';
@@ -71,6 +73,10 @@ let filmstripTail = Promise.resolve();
 let importStatus = null;
 const overviewRoot = join(storageRoot, 'overviews');
 const drafts = createDraftEditor({ data, save, uid, now, fail, graphicDirectory: join(storageRoot, 'jobs', 'graphic-cache'), validateParameters: (...input) => validateOpParameters(...input), validateRegion: (...input) => validateOpRegion(...input) });
+
+const movieAhead = createMovieAhead({
+  describe: movieOnScreen, directory: join(storageRoot, 'jobs', 'movie-parts'), graphicDirectory: join(storageRoot, 'jobs', 'graphic-cache'), on: data.prepareMovies !== false, log: text => process.stderr.write(`${text}\n`),
+});
 
 await mkdir(join(storageRoot, 'media'), { recursive: true });
 await mkdir(join(storageRoot, 'jobs'), { recursive: true });
@@ -301,33 +307,49 @@ async function saveClips(input, workspace) {
   return { clips, clipRevision: workspace.clipRevision };
 }
 
-/** Makes the one file to hand over: the version on screen, with its edits and clips. Nothing before this needs encoding. */
-function createClipRender(input, workspace) {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'versionId')) throw fail('영상 만들기 요청 형식이 유효하지 않습니다.');
-  if (clipRenderController || rendering || attaching || feedbackExportTasks.size) throw fail('진행 중인 미디어 작업이 끝난 뒤 영상을 만들어 주세요.', 409);
-  const version = readyVersion(workspace, input.versionId);
-  if (!version) throw fail('영상을 만들 버전을 찾지 못했습니다.', 404);
+/** What an MP4 of a version is made from, or the reason why there is none to make, in the words to show. */
+function movieOf(workspace, version) {
   const resolved = resolveClips(workspace.clips ?? [], workspace.clipMedia ?? [], workspace.versions, version);
   if (!resolved.length && !version.live) throw fail('이 버전에 얹은 음악이나 영상이 없습니다. 원본이나 편집본은 바로 받을 수 있습니다.', 409);
   const proposal = findDraft(workspace.drafts, version)?.proposal;
   if (proposal && !proposal.acceptedAt) throw fail('AI 편집안을 확인하고 ‘이대로 쓰기’를 누르면 MP4로 만들 수 있습니다.', 409);
   const clips = resolved.map(clip => ({ ...clip, path: data.files[clip.mediaId]?.path }));
   if (clips.some(clip => !clip.path)) throw fail('얹은 파일을 찾지 못했습니다. 클립을 지우고 다시 얹어 주세요.', 409);
+  const mode = version.live || clips.some(clip => clip.kind !== 'audio') ? 'video' : 'audio', copyPath = movieCopy(workspace.asset);
+  // With a copy that exports can use, the pictures are taken from it and the sound is mixed from the preserved original.
+  return { resolved, clips, mode, copyPath, fromParts: mode === 'video' || Boolean(copyPath) };
+}
+
+/** The movie of the version on screen, by the same rules as for its MP4: nothing is prepared that nobody made or accepted. */
+function movieOnScreen() {
+  const workspace = data.state, version = workspace && !importing && !shuttingDown ? readyVersion(workspace, workspace.project.activeVersionId) : null;
+  if (!version) return null;
+  let movie; try { movie = movieOf(workspace, version); } catch { return null; }
+  if (!movie.fromParts) return null;
+  return { asset: workspace.asset, sourcePath: data.files[workspace.asset.id].sourcePath, copyPath: movie.copyPath, ops: structuredClone(data.snapshots[version.id] || []), clips: movie.clips, files: { ...data.files } };
+}
+
+/** Makes the one file to hand over: the version on screen, with its edits and clips. Nothing before this needs encoding. */
+function createClipRender(input, workspace) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => key !== 'versionId')) throw fail('영상 만들기 요청 형식이 유효하지 않습니다.');
+  if (clipRenderController || rendering || attaching || feedbackExportTasks.size) throw fail('진행 중인 미디어 작업이 끝난 뒤 영상을 만들어 주세요.', 409);
+  const version = readyVersion(workspace, input.versionId);
+  if (!version) throw fail('영상을 만들 버전을 찾지 못했습니다.', 404);
+  const { resolved, clips, mode, copyPath, fromParts } = movieOf(workspace, version);
   const previous = workspace.clipRender, id = uid('cliprender'), outputPath = join(storageRoot, 'media', `${id}.mp4`);
-  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode: version.live || clips.some(clip => clip.kind !== 'audio') ? 'video' : 'audio', status: 'running', progress: 0, createdAt: now() };
+  const record = { id, versionId: version.id, versionNumber: version.number, signature: clipSignature(version.id, resolved), mode, status: 'running', progress: 0, createdAt: now() };
   const controller = clipRenderController = new AbortController(), snapshot = structuredClone(data.snapshots[version.id] || []);
   const versionPath = data.files[version.mediaUrl.split('/').at(-1)].path, sourcePath = data.files[workspace.asset.id].sourcePath, files = { ...data.files };
-  // A copy from before exports could use it, or one with settings of its own, is only for looking at.
-  const copy = data.files[workspace.asset.mediaUrl.split('/').at(-1)], copyPath = copy?.encoder === MOVIE_ENCODER.join(' ') ? copy.path : undefined;
-  if (record.mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
+  // Parts that are ready are used, one that is on its way is waited for, and everything else is made here.
+  movieAhead.hold('export');
+  if (mode === 'video') cancelFilmstrips('영상 만들기를 우선 실행합니다. 완료 후 시간축 썸네일을 다시 불러와 주세요.');
   workspace.clipRender = record; save();
   const task = (async () => {
     const options = { asset: workspace.asset, clips, outputPath, signal: controller.signal, onProgress: progress => { record.progress = Math.round(progress * 100); } };
     try {
-      // With a copy that exports can use, the pictures are taken from it and the sound is mixed from the preserved original.
-      if (record.mode === 'audio' && !copyPath) await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
+      if (!fromParts) await mixClipAudio({ ...options, versionPath, durationFrames: version.durationFrames });
       // Whatever is edited is rendered from the preserved source and this version's operations, never from a re-encode.
-      else await renderVideo({ ...options, sourcePath, copyPath, ops: snapshot, files, workingDirectory: join(storageRoot, 'jobs', id) });
+      else await renderVideo({ ...options, sourcePath, copyPath, ops: snapshot, files, begun: movieAhead.begun, workingDirectory: join(storageRoot, 'jobs', id) });
       controller.signal.throwIfAborted();
       data.files[id] = { path: outputPath, mimeType: 'video/mp4', name: `${workspace.project.name}_v${version.number}_완성본.mp4` };
       Object.assign(record, { status: 'completed', progress: 100, mediaUrl: `/media/${id}`, completedAt: now() });
@@ -338,7 +360,7 @@ function createClipRender(input, workspace) {
       await rm(outputPath, { force: true }).catch(() => {});
       if (controller.signal.aborted) Object.assign(record, { status: 'canceled', completedAt: now() });
       else Object.assign(record, { status: 'failed', error: error.message, completedAt: now() });
-    } finally { clipRenderController = null; save(); }
+    } finally { clipRenderController = null; save(); void movieAhead.release('export'); }
   })();
   renderTasks.set(id, task); void task.finally(() => renderTasks.delete(id)).catch(() => {});
   return record;
@@ -643,15 +665,24 @@ async function seedSampleComments() {
   save();
 }
 
+/** The review copy, when exports can take their untouched scenes from it. One made before they could, or with settings of its own, is only for looking at. */
+function movieCopy(asset) {
+  const copy = data.files[asset.mediaUrl.split('/').at(-1)];
+  return copy?.encoder === MOVIE_ENCODER.join(' ') ? copy.path : undefined;
+}
+
 async function executeJob(job, version, snapshot, selected, controller) {
-  rendering = true; job.status = 'running'; save();
+  rendering = true; job.status = 'running'; save(); movieAhead.hold('render');
   let lastProgress = 0;
-  const outputPath = join(storageRoot, 'media', `${version.id}.mp4`), thumbnailPath = join(storageRoot, 'media', `${version.id}_thumb.jpg`), scoresPath = join(storageRoot, 'jobs', `${version.id}.scene-scores.txt`);
+  const outputPath = join(storageRoot, 'media', `${version.id}.mp4`), thumbnailPath = join(storageRoot, 'media', `${version.id}_thumb.jpg`), { asset } = data.state;
   try {
-    const result = await renderVideo({ asset: data.state.asset, sourcePath: data.files[data.state.asset.id].sourcePath, ops: snapshot, outputPath, thumbnailPath, workingDirectory: join(storageRoot, 'jobs', job.id), files: data.files, sceneScoresPath: scoresPath, signal: controller.signal, onProgress: progress => { if (progress - lastProgress >= 0.025) { lastProgress = progress; job.progress = Math.round(progress * 100); save(); } } });
+    const result = await renderVideo({ asset, sourcePath: data.files[asset.id].sourcePath, copyPath: movieCopy(asset), ops: snapshot, outputPath, thumbnailPath, workingDirectory: join(storageRoot, 'jobs', job.id), files: data.files, signal: controller.signal, onProgress: progress => { if (progress - lastProgress >= 0.025) { lastProgress = progress; job.progress = Math.round(progress * 100); save(); } } });
     controller.signal.throwIfAborted();
-    try { await storeSceneCuts({ videoPath: outputPath, durationFrames: result.durationFrames, scores: await readFile(scoresPath, 'utf8'), directory: overviewRoot, source: 'render' }); }
-    catch (error) { process.stderr.write(`렌더 장면 전환 미리 계산을 건너뜁니다. 내보낼 때 다시 계산합니다: ${error.message}\n`); }
+    try {
+      // The scenes of the original are known from the import, and the edits say where they went. Without them the overview looks for itself.
+      const scenes = await storedSceneCuts({ videoPath: data.files[asset.id].previewPath, durationFrames: asset.durationFrames, directory: overviewRoot });
+      if (scenes) await storeSceneCuts({ videoPath: outputPath, durationFrames: result.durationFrames, cuts: sceneChanges(result.timelineMap, scenes, asset.durationFrames), directory: overviewRoot, source: 'timeline' });
+    } catch (error) { process.stderr.write(`장면 전환 미리 계산을 건너뜁니다. 내보낼 때 다시 계산합니다: ${error.message}\n`); }
     Object.assign(version, { timelineMap: result.timelineMap, durationFrames: result.durationFrames, status: 'ready' });
     data.files[version.id] = { path: outputPath, mimeType: 'video/mp4', name: `${data.state.project.name}_v${version.number}.mp4` };
     data.files[`${version.id}_thumb`] = { path: thumbnailPath, mimeType: 'image/jpeg', name: 'thumbnail.jpg' };
@@ -665,7 +696,7 @@ async function executeJob(job, version, snapshot, selected, controller) {
     if (cleanupError) job.error += ` 임시 출력 파일 정리 실패: ${cleanupError}`;
     job.completedAt = now(); version.status = 'failed';
   }
-  finally { jobControllers.delete(job.id); rendering = false; save(); await rm(scoresPath, { force: true }).catch(() => {}); }
+  finally { jobControllers.delete(job.id); rendering = false; save(); void movieAhead.release('render'); }
 }
 
 function createRender(input) {
@@ -729,7 +760,15 @@ async function handleRequest(req, res) {
     if (req.method === 'GET' && path === '/api/state') return json(res, 200, publicState());
     if (req.method === 'GET' && path === '/api/health') return json(res, 200, { ok: true, fps: 30, interpreter: interpreterMode() });
     // What an open app looks at to notice a draft that a tool added.
-    if (req.method === 'GET' && path === '/api/pulse') return json(res, 200, { project: data.state?.project.id ?? null, drafts: data.state?.drafts?.length ?? 0 });
+    if (req.method === 'GET' && path === '/api/pulse') return json(res, 200, { project: data.state?.project.id ?? null, drafts: data.state?.drafts?.length ?? 0, movie: movieAhead.status() });
+    // Whoever changes something needs the computer now. When it is quiet again, the MP4 is prepared with the change.
+    if (req.method !== 'GET' && req.method !== 'HEAD') { movieAhead.touch(); res.once('close', () => movieAhead.touch()); }
+    if (path === '/api/movie-ahead' && req.method === 'GET') return json(res, 200, movieAhead.status());
+    if (path === '/api/movie-ahead' && req.method === 'PUT') {
+      const input = await bodyJson(req);
+      if (typeof input?.on !== 'boolean') throw fail('MP4 미리 만들기를 켤지 끌지 알려 주세요.');
+      data.prepareMovies = input.on; save(); void movieAhead.enable(input.on); return json(res, 200, movieAhead.status());
+    }
     if (req.method === 'GET' && path === '/api/import-status') return json(res, 200, importStatus ? { active: true, ...importStatus } : { active: false });
     if (req.method === 'GET' && path === '/api/vertex-image/jobs') return json(res, 200, await vertexImageJobs.list());
     if (req.method === 'POST' && path === '/api/vertex-image/jobs') {
@@ -985,6 +1024,7 @@ async function shutdown() {
   for (const controller of interpretationControllers.values()) controller.abort(reason);
   for (const controller of transcriptionControllers.values()) controller.abort(reason);
   clipRenderController?.abort(reason);
+  const preparing = movieAhead.stop();
   for (const [id, controller] of jobControllers) {
     const job = data.state?.jobs.find(item => item.id === id); if (job) job.cancelRequested = true;
     controller.abort(reason);
@@ -993,7 +1033,7 @@ async function shutdown() {
   const bounded = new Promise(resolve => { timer = setTimeout(resolve, 3000); });
   const drained = (async () => {
     await shutdownMediaProcesses();
-    await Promise.allSettled([...requestTasks, ...renderTasks.values(), ...initializationTasks, ...[...filmstripTasks.values()].map(item => item.promise), ...[...feedbackExportTasks.values()].map(item => item.promise)]);
+    await Promise.allSettled([preparing, ...requestTasks, ...renderTasks.values(), ...initializationTasks, ...[...filmstripTasks.values()].map(item => item.promise), ...[...feedbackExportTasks.values()].map(item => item.promise)]);
   })();
   await Promise.race([drained, bounded]); clearTimeout(timer);
   store.close(); process.exit(0);
@@ -1016,4 +1056,4 @@ if (!data.state) {
   try { await startup; } finally { initializationTasks.delete(startup); }
 }
 
-if (!shuttingDown) server.listen(port, '127.0.0.1', () => { process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`); void warmGraphics().catch(() => {}); });
+if (!shuttingDown) server.listen(port, '127.0.0.1', () => { process.stdout.write(`Video Interference worker ready: http://127.0.0.1:${port}\n`); void warmGraphics().catch(() => {}); movieAhead.touch(); });

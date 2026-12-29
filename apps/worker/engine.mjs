@@ -192,14 +192,9 @@ async function batchGraphic(asset, group, directory) {
   return { ...result, batchCacheHit: false };
 }
 
-/**
- * Writes one version, with clips where asked for, as an MP4. It is put together from parts that are kept for the next
- * export; originals that can only be read from their start, and versions whose scene changes are measured on the way,
- * are written in one run.
- */
-export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], sceneScoresPath, partsAtOnce, onProgress, signal }) {
+/** Everything an MP4 of one version is made from: its scenes, captions and drawings as pictures, clips and sound. */
+export async function movieInputs({ asset, sourcePath, ops, clips = [], files = {}, graphicCacheDirectory, signal }) {
   checkCancellation(signal);
-  await mkdir(workingDirectory, { recursive: true });
   const timelineMap = compileTimeline(asset.durationFrames, ops);
   // Inserted videos make the combined export longer than the version itself.
   const sequence = clipSequence(timelineMap.at(-1).outputOut, clips), durationFrames = sequence.frames;
@@ -225,12 +220,23 @@ export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath
   }
   const diagnostics = { timelineSegments: timelineMap.length, graphicOps, graphicInputs: graphics.length, rasterCacheHits, batchCacheHits: graphics.filter(graphic => graphic.batchCacheHit).length, graphicPrepareMs: Date.now() - graphicStart };
   clips = await Promise.all(clips.map(async clip => clip.kind === 'image' ? { ...clip, picture: await placeClipImage(clip, asset, graphicCacheDirectory) } : clip));
-  const plan = { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }, renderStart = Date.now();
+  const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
+  const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
+  return { asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, sound, diagnostics };
+}
+
+/**
+ * Writes one version, with clips where asked for, as an MP4. It is put together from parts that are kept for the next
+ * export; originals that can only be read from their start are written in one run (`atOnce` asks for that).
+ */
+export async function renderVideo({ asset, sourcePath, copyPath, ops, outputPath, thumbnailPath, workingDirectory, graphicCacheDirectory = join(dirname(workingDirectory), 'graphic-cache'), partsDirectory = join(dirname(workingDirectory), 'movie-parts'), files = {}, clips = [], atOnce = false, partsAtOnce, begun, onProgress, signal }) {
+  checkCancellation(signal);
+  await mkdir(workingDirectory, { recursive: true });
+  const { diagnostics, sound, ...inputs } = await movieInputs({ asset, sourcePath, ops, clips, files, graphicCacheDirectory, signal }), { timelineMap, durationFrames } = inputs;
+  const plan = { ...inputs, outputPath, workingDirectory, onProgress, signal }, renderStart = Date.now();
   let written = null;
-  if (!sceneScoresPath) {
-    const { size, mtimeMs } = await stat(sourcePath), input = asset.hasAudio ? ['-vn', '-i', sourcePath] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
-    const sound = { key: asset.hasAudio ? [sourcePath, size, mtimeMs, audioOffsetSeconds] : null, input, filters: map => [...sceneSound(map, 0, audioOffsetSeconds), `${map.map((_, index) => `[a${index}]`).join('')}concat=n=${map.length}:v=0:a=1[outa]`] };
-    const write = async copy => { const result = await writeMovie({ ...plan, copy, sound, directory: partsDirectory, mostAtOnce: partsAtOnce }); if (result) await checkLength(plan); return result; };
+  if (!atOnce) {
+    const write = async copy => { const result = await writeMovie({ ...plan, copy, sound, directory: partsDirectory, mostAtOnce: partsAtOnce, begun }); if (result) await checkLength(plan); return result; };
     try {
       // The copy may come from another version of the encoder. Then its groups do not join with new ones.
       written = await write(copyPath).catch(error => { if (copyPath && error instanceof JoinError) return write(); throw error; });
@@ -253,7 +259,7 @@ async function checkLength({ outputPath, durationFrames, signal }) {
 }
 
 /** The whole video in one FFmpeg run, read from the start of the original. */
-async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, sceneScoresPath, onProgress, signal }) {
+async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationFrames, graphics, clips, audioOffsetSeconds, outputPath, workingDirectory, onProgress, signal }) {
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath];
   let audioInput = 0, nextInput = 1;
   if (!asset.hasAudio) { args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'); audioInput = 1; nextInput = 2; }
@@ -287,9 +293,6 @@ async function writeAtOnce({ asset, sourcePath, timelineMap, sequence, durationF
   }
   const filterPath = join(workingDirectory, 'filters.txt');
   await writeFile(filterPath, filter.join(';\n'));
-  // Scene scores ride on the same render decode; they only feed the estimated overview cuts.
-  if (sceneScoresPath) { filter.push(`[${label}]split=2[rendered][scenes]`, `[scenes]${sceneScoreFilter(sceneScoresPath)}[scored]`); label = 'rendered'; }
   args.push('-filter_complex', filter.join(';'), '-map', `[${label}]`, '-map', `[${sound}]`, '-frames:v', String(durationFrames), '-t', String(durationFrames / FPS), ...MOVIE_ENCODER, ...MOVIE_SOUND, '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', outputPath);
-  if (sceneScoresPath) args.push('-map', '[scored]', '-t', String(durationFrames / FPS), '-f', 'null', '-');
   await run(ffmpegPath, args, { durationSeconds: durationFrames / FPS, onProgress, signal });
 }
