@@ -1,6 +1,6 @@
 # Local worker API
 
-Run `node apps/worker/server.mjs`. Node 25, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. The review copy is encoded with the settings of a finished movie (`MOVIE_ENCODER`), so that exports can copy untouched scenes from it. `VI_PROXY_PRESET` selects another x264 preset for it (`superfast` makes imports about 1.3 times as fast); exports then encode every changed part themselves.
+Run `node apps/worker/server.mjs`. Node 22.13 or newer, FFmpeg, ffprobe and sharp are required. The worker binds to `127.0.0.1:4318`. Vite runs on port 4317 and proxies `/api` and `/media` to the worker. `PORT`, `VI_DEV_PORT`, `VI_STORAGE_ROOT`, `VI_SAMPLE_PATH`, `FFMPEG_PATH`, `FFPROBE_PATH` and `VI_PROXY_PRESET` can override local defaults. Without `FFMPEG_PATH`/`FFPROBE_PATH`, the worker uses the first executable on `PATH`, then `/opt/homebrew/bin` and `/usr/local/bin`. The review copy is encoded with the settings of a finished movie (`MOVIE_ENCODER`), so that exports can copy untouched scenes from it. `VI_PROXY_PRESET` selects another x264 preset for it (`superfast` makes imports about 1.3 times as fast); exports then encode every changed part themselves.
 
 `GET /api/state` returns `BootstrapState` from `packages/core/types.ts`: a complete `AppState`, or `{empty:true, capabilities}` when no source is open. A missing sample does not prevent server startup; use `POST /api/assets` to initialize the workspace. Every frame range uses canonical 30 fps, with an exclusive out frame. Import keeps the uploaded source and creates a 30 fps proxy. Every render decodes that preserved source, rather than re-encoding a preceding output version. Versions retain immutable operation snapshots and source-to-output maps. A speed factor is absolute relative to source speed; the newest operation wins where speed or whole-track volume requests overlap. Cuts are additive; trim operations retain their intersection. Graphics in removed ranges disappear from output.
 
@@ -107,7 +107,8 @@ rest in parts, mixes the sound and writes the file.
 - A version may have 300 scenes (`SEGMENT_LIMIT`). FFmpeg looks through all filters at every step, so the sound of many
   scenes is split in groups: 300 scenes of a ten-minute talk took 33 s before and 3.7 s now, with identical samples.
 - A video that was imported before 2026-12-29 has a copy with other settings. Its exports encode the changed parts as
-  before; importing it again makes the fast way available.
+  before; importing it again makes the fast way available. Do not do that for a project with feedback or drafts: an
+  import starts an empty project and moves the present one to `storage/archives/`, which the app cannot open yet.
 
 Measured on 2026-12-29 through the running app in a 4-core Linux container (1080p, two cuts, one speed change, two
 captions; before is `1d21e86`; 24 s twice before and three times after, 2 min once each):
