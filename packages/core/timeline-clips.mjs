@@ -188,6 +188,9 @@ export function originalGainRanges(clips) {
 
 /** Beyond this a jump is less noticeable than catching up; below it the clip briefly runs a little faster or slower. */
 const SEEK_DRIFT = 0.25, NUDGE_DRIFT = 0.045, SETTLED_DRIFT = 0.012, NUDGE = 0.05, STILL_DRIFT = 0.017;
+// A 5% speed correction on music is conspicuous. Ignore small decoder
+// clock jitter and ease longer audio clips back without changing tempo abruptly.
+const MUSIC_NUDGE = 0.012, MUSIC_THRESHOLD = 0.060;
 
 /**
  * What one clip's media element should do now, given where the version's video is. Every decision is derived from the
@@ -203,8 +206,10 @@ export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPause
   if (!active || !playing) return { ...still, seekTo: !mediaSeeking && seconds < clip.frameOut / FPS && Math.abs(drift) > STILL_DRIFT ? target : null };
   if (mediaSeeking) return { ...still, play: true, seekTo: null };
   if (Math.abs(drift) > (mediaPaused ? NUDGE_DRIFT : SEEK_DRIFT)) return { ...still, play: true, seekTo: target };
-  const nudge = Math.abs(drift) > (correcting ? SETTLED_DRIFT : NUDGE_DRIFT);
-  return { ...still, play: true, seekTo: null, rate: nudge ? 1 - Math.sign(drift) * NUDGE : 1, correcting: nudge };
+  const music = clip.kind === 'audio' && clip.frameOut - clip.frameIn >= 2 * FPS;
+  const threshold = music ? MUSIC_THRESHOLD : NUDGE_DRIFT;
+  const nudge = Math.abs(drift) > (correcting ? SETTLED_DRIFT : threshold);
+  return { ...still, play: true, seekTo: null, rate: nudge ? 1 - Math.sign(drift) * (music ? MUSIC_NUDGE : NUDGE) : 1, correcting: nudge };
 }
 
 /**

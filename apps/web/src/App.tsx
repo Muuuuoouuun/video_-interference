@@ -131,7 +131,19 @@ export function App() {
     }
     return state;
   }, []);
-  useEffect(() => { void load().catch(e => setError((e as Error).message)); }, [load]);
+  const [bootAttempt, setBootAttempt] = useState(0);
+  useEffect(() => {
+    if (empty || data) return;
+    let cancelled = false, timer = 0;
+    const retry = () => setBootAttempt(attempt => attempt + 1);
+    void load().then(() => { if (!cancelled) setError(''); }).catch(error => {
+      if (cancelled) return;
+      setError(error.message);
+      timer = window.setTimeout(retry, Math.min(10_000, 1000 * (bootAttempt + 1)));
+    });
+    window.addEventListener('online', retry);
+    return () => { cancelled = true; window.clearTimeout(timer); window.removeEventListener('online', retry); };
+  }, [load, empty, data, bootAttempt]);
   useEffect(() => { if (!notice) return; const timeout = setTimeout(() => showNotice(null), notice.action ? 9000 : 5000); return () => clearTimeout(timeout); }, [notice]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -189,7 +201,7 @@ export function App() {
   const rangeActive = selectedComment ? Boolean(selectedProjectedRange && selectedProjectedRange.frameOut - selectedProjectedRange.frameIn > 1) : feedbackAnchorMode === 'range';
   const approved = data?.ops.filter(op => op.status === 'approved' && op.type !== 'note' && isSameVersion(data.versions.find(item => item.id === op.versionId), version)) ?? [];
   const draftLocked = busy || loadingFile || composerActive || voiceAnchorLocked || layerDraftOpen;
-  const unsavedWork = savingFeedback || draftPending || supplementDraft || layerDraftOpen || composerActive;
+  const unsavedWork = savingFeedback || draftPending || supplementDraft || layerDraftOpen || composerActive || Boolean(clips.retrySave);
   useEffect(() => {
     // Typed composer text is recoverable locally; drawings, uploads, recordings and card edits are not, so warn before leaving.
     if (!unsavedWork) return;
@@ -322,8 +334,21 @@ export function App() {
   }, [mutate]);
   restoreComment.current = onRestoreComment;
   async function onSubmit(text: string, attachmentIds: string[], voiceAssetId?: string, anchor?: RequestAnchor, options: RequestOptions = { kind: 'request', interpretNow: false }) {
-    if (!version) return;
+    if (!version) throw new Error('피드백을 남길 영상을 찾지 못했습니다.');
     const target = anchor ?? range;
+    // Text has an immutable frame and no dependent uploads. Saving it must
+    // not pause the player, re-select a card or disable the next keystroke.
+    if (options.textOnly && anchor && !attachmentIds.length && !voiceAssetId && !options.interpretNow) {
+      const comment = await api<Comment>('/api/comments', 'POST', {
+        versionId: version.id, frameIn: anchor.in, frameOut: anchor.out, contextFrame: anchor.contextFrame,
+        kind: options.kind, category: options.category, sceneDescription: options.sceneDescription, text, drawings: [], attachmentIds: [],
+      });
+      setData(state => !state || !state.versions.some(item => item.id === version.id) || state.comments.some(item => item.id === comment.id)
+        ? state : { ...state, comments: [...state.comments, comment] });
+      setLastSaved({ frameIn: comment.frameIn, frameOut: comment.frameOut, kind: comment.kind ?? 'request' });
+      setNotice(`${time(comment.frameIn)} · ${options.kind === 'note' ? '메모' : '피드백'} 저장`, () => void onDeleteComment(comment.id));
+      return;
+    }
     await mutate(async () => {
       const anchoredDrawings = (anchor?.drawings ?? drawings).map(drawing => ({ ...drawing, frame: drawingFrame(drawing, anchor?.contextFrame ?? drawingContext.current) }));
       const comment = await api<Comment>('/api/comments', 'POST', { versionId: version.id, frameIn: target.in, frameOut: target.out, contextFrame: anchor?.contextFrame ?? currentFrame, kind: options.kind, category: options.category, sceneDescription: options.sceneDescription, text, drawings: anchoredDrawings, attachmentIds, voiceAssetId });
@@ -351,7 +376,7 @@ export function App() {
     const draft = fresh.at(-1)!;
     setNotice(`‘${draft.label}’ 편집안${fresh.length > 1 ? ` 외 ${fresh.length - 1}개가` : '이'} 도착했습니다. 렌더 없이 바로 볼 수 있습니다.`, () => showDraft.current(draft.id), '열어 보기');
   }, [setNotice]);
-  useOutsideDrafts({ data, paused: busy || loadingFile, onRefresh: drafts.onRefresh, onArrive: announceDrafts });
+  const disconnected = useOutsideDrafts({ data, paused: busy || loadingFile, onRefresh: drafts.onRefresh, onArrive: announceDrafts });
   useEffect(() => {
     // An AI's answer can be pasted anywhere in the app; a text field keeps what is pasted into it.
     const paste = (event: ClipboardEvent) => {
@@ -398,23 +423,36 @@ export function App() {
   }, [data?.versions, busy, loadingFile, composerActive, layerDraftOpen, version?.id, selectVersion, selectComment]);
   const composeAtPlayhead = useCallback((focus = true) => {
     if (!version || busy || loadingFile || composerActive || layerDraftOpen) return;
+    const player = workspacePlaybackRef.current;
+    const live = player?.isPlaying() && !drawings.length && !(selectedComment && draftReturnable);
     const plan = planPlayerCompose({
-      liveFrame: workspacePlaybackRef.current?.pauseAndReadFrame() ?? liveFrame.current,
+      liveFrame: (live ? player?.readFrame() : player?.pauseAndReadFrame()) ?? liveFrame.current,
       durationFrames: version.durationFrames,
       reviewing: Boolean(selectedComment), draftReturnable, draftFrame: draftFrame.current,
       range, anchorMode: feedbackAnchorMode,
     });
     if (!plan) return;
-    if (plan.action === 'new') {
-      setRange(plan.range); setFeedbackAnchorMode(plan.anchorMode);
-      setDrawings([]); resetDrawingHistory(); drawingContext.current = plan.frame;
-    }
-    draftFrame.current = plan.frame;
-    setFeedbackPanelOpen(true); setPanel('feedback');
-    setSelectedId(null); setPreviewOpId(null); setCurrentFrame(plan.frame); setFocusFrameToken(token => token + 1);
-    if (focus) requestAnimationFrame(() => textareaRef.current?.focus());
+    const open = () => {
+      if (plan.action === 'new') {
+        setRange(plan.range); setFeedbackAnchorMode(plan.anchorMode);
+        setDrawings([]); resetDrawingHistory(); drawingContext.current = plan.frame;
+      }
+      draftFrame.current = plan.frame;
+      setFeedbackPanelOpen(true); setPanel('feedback');
+      setSelectedId(null); setPreviewOpId(null);
+      if (!live) { setCurrentFrame(plan.frame); setFocusFrameToken(token => token + 1); }
+    };
+    // When the panel was collapsed it must be visible before focus(). Waiting
+    // for the next animation frame lets fast typing hit timeline shortcuts.
+    if (focus) { flushSync(open); textareaRef.current?.focus(); }
+    else open();
     return plan.frame;
-  }, [version, busy, loadingFile, composerActive, layerDraftOpen, selectedComment, draftReturnable, range, feedbackAnchorMode, resetDrawingHistory]);
+  }, [version, busy, loadingFile, composerActive, layerDraftOpen, selectedComment, draftReturnable, range, feedbackAnchorMode, resetDrawingHistory, drawings.length]);
+  const startText = () => {
+    const player = workspacePlaybackRef.current;
+    const frame = selectedComment ? composeAtPlayhead(false) : player?.readFrame();
+    return player?.isPlaying() ? frame : undefined;
+  };
   const restoreDraftAnchor = useCallback((anchor: ComposerDraftAnchor) => {
     if (!version || draftLocked || drawings.length) return false;
     const last = Math.max(0, version.durationFrames - 1), clamp = (frame: number) => Math.max(0, Math.min(last, frame));
@@ -534,6 +572,7 @@ export function App() {
     try { await onSubmit('이 그림과 도형을 그대로 영상에 넣어줘', [], undefined, undefined, { kind: 'request', interpretNow: true }); setNotice('그림 삽입 요청을 저장했습니다. 카드에서 해석 결과를 확인하세요.'); } catch { /* displayed */ }
   }
   async function importFile(file: File) {
+    if (clips.retrySave) { setError('저장이 확인되지 않은 클립이 있습니다. 먼저 클립을 다시 저장하세요.'); return; }
     if (draftPending || supplementDraft || layerDraftOpen) { setError('작성 중인 요청과 그래픽 수정을 먼저 저장하거나 취소하세요.'); return; }
     if (importAbort.current) return;
     const controller = new AbortController(); importAbort.current = controller;
@@ -585,8 +624,8 @@ export function App() {
     <Deferred when={vertexVideoOpen}><VertexVideoDialog open={vertexVideoOpen} onClose={() => setVertexVideoOpen(false)} onLay={onLay}/></Deferred>
   </>;
   if (empty) return <><VideoStart busy={loadingFile} error={error} progress={importProgress} onCancel={cancelImport} onImport={importFile} onError={setError} onGenerate={localOnly ? undefined : () => setVertexImageOpen(true)} onGenerateAudio={localOnly ? undefined : () => setVertexAudioOpen(true)} onGenerateVideo={localOnly ? undefined : () => setVertexVideoOpen(true)}/>{vertexDialogs}</>;
-  if (!data || !version) return <div className="boot"><span className="wordmark">INTERFERENCE</span><LoaderCircle className="spinning"/><p>{error || '로컬 영상을 준비하고 있습니다.'}</p>{error ? <button className="primary" onClick={() => void load().catch(e => setError((e as Error).message))}>다시 연결</button> : null}</div>;
-  const working = busy || savingFeedback || loadingFile || composerActive || layerDraftOpen, unsaved = draftPending || supplementDraft || layerDraftOpen;
+  if (!data || !version) return <div className="boot"><span className="wordmark">INTERFERENCE</span><LoaderCircle className="spinning"/><p>{error || '로컬 영상을 준비하고 있습니다.'}</p>{error ? <><p role="status">자동으로 다시 연결하고 있습니다.</p><button className="primary" onClick={() => setBootAttempt(attempt => attempt + 1)}>지금 다시 연결</button></> : null}</div>;
+  const working = busy || savingFeedback || loadingFile || composerActive || layerDraftOpen, unsaved = draftPending || supplementDraft || layerDraftOpen || Boolean(clips.retrySave);
   const draft = drafts.draft, proposing = Boolean(draft?.proposal && !draft.proposal.acceptedAt), showsEdits = panel === 'edits' && Boolean(draft);
   const base = comparisonBase(version, data.versions, data.drafts);
   const heading = draft ? <div className="rq-panel-switch" role="group" aria-label="오른쪽 패널에 표시할 내용">
@@ -612,7 +651,7 @@ export function App() {
         <HeaderMenu label="더 보기" ariaLabel="추가 작업 옵션" icon={<MoreHorizontal size={18}/>}><button className="quiet" aria-pressed={editingMode} disabled={working} onClick={() => { setEditingMode(value => !value); setPreviewOpId(null); }} title="피드백 문장을 편집 명령으로 해석하고 승인하는 기능을 표시합니다.">{editingMode ? '요청 해석·승인 닫기' : '요청 해석·승인'}</button><button className="quiet" disabled={working || unsaved} onClick={() => void exportPremiere()} title="영상 없이 댓글·시간·투명 마크업을 Premiere로 전달">Premiere 연동</button></HeaderMenu>
         <button className="secondary" onClick={() => fileRef.current?.click()} disabled={working || unsaved}>{loadingFile ? <LoaderCircle size={16} className="spinning"/> : <FolderOpen size={16}/>}영상 열기</button>
         {editingMode && approved.length ? <button className="secondary" disabled={working || Boolean(drafts.blocked)} onClick={() => void applyApproved()} title={drafts.blocked || '승인한 요청을 시안에 바로 적용합니다. 렌더 없이 재생됩니다.'}><ListChecks size={16}/>승인한 요청 적용<span className="button-count">{approved.length}</span></button> : null}
-        <VideoExport version={version} clips={clips} disabled={working} blocked={proposing ? '편집안을 ‘이대로 쓰기’로 정하면 MP4로 만들 수 있습니다.' : undefined}/>
+        <VideoExport version={version} clips={clips} disabled={working || Boolean(clips.retrySave)} blocked={proposing ? '편집안을 ‘이대로 쓰기’로 정하면 MP4로 만들 수 있습니다.' : undefined}/>
         <button className="primary" disabled={!data.comments.length || working || unsaved} onClick={() => void exportFeedback()} title={unsaved ? '작성 중인 피드백을 먼저 저장하세요.' : '저장한 피드백 전체를 타임코드·스틸·그림과 묶습니다. 영상 파일은 포함하지 않습니다.'}><Package size={16}/>피드백 내보내기</button>
       </div>
     </header>
@@ -629,7 +668,7 @@ export function App() {
         {showsEdits ? <EditList heading={heading} headerActions={feedbackHeaderActions} drafts={drafts} disabled={working} feedbackNumber={feedbackNumber} onOpen={openEdit} onOpenFeedback={openFeedback}/> : null}
         <RequestPanel hidden={showsEdits} heading={heading} headerActions={feedbackHeaderActions} keyboardEnabled={feedbackPanelOpen && !showsEdits} editingMode={editingMode} revealToken={feedbackRevealToken} comments={data.comments} versions={data.versions} currentVersion={version} onSelectAuthored={selectAuthored} onDraftChange={setSupplementDraft} ops={data.ops} selectedId={selectedId} busy={working} onSelect={selectComment} onOp={onOp} onInterpret={onInterpret} onPrepareContextBundle={onPrepareContextBundle} onSupplement={onSupplement} onEditComment={onEditComment} onDeleteComment={onDeleteComment} attachments={data.attachments} previewOpId={previewOpId} onPreviewOverlay={previewOverlay} onTranscribe={data.capabilities.transcription ? onTranscribe : undefined} transcribingId={transcribingId}/>
         {selectedComment && !showsEdits ? <details className="saved-context-details" key={selectedComment.id}><summary>선택한 댓글 · 구간·마크업 재사용</summary><SavedRequestContext comment={selectedComment} projection={projection} drawingGroups={savedDrawingGroups} deletedDrawingCount={drawingProjections.filter(item => item.status === 'deleted').length} unavailableDrawingCount={drawingProjections.filter(item => item.status === 'unavailable').length} versionLabel={versionName(version)} selectedRangeIndex={selectedRangeIndex} hasDraft={draftPending} hasDrawingHistory={drawingHistoryAvailable} busy={busy || loadingFile || composerActive || layerDraftOpen} onRangeSelect={index => selectComment(selectedComment, index, true)} onCompose={composeFromSaved}/></details> : null}
-        <Composer onQuickFeedback={supplementDraft || draftReturnable ? undefined : onQuickFeedback} onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || savingFeedback || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
+        <Composer onStartText={startText} onQuickFeedback={supplementDraft || draftReturnable ? undefined : onQuickFeedback} onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || savingFeedback || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
         {editingMode ? <div className="interpreter-note"><Info size={14}/><span>{data.capabilities.interpreterLabel}</span></div> : lastSaved ? <div className="interpreter-note last-saved-note" role="status"><Check size={14}/><span><strong>{time(lastSaved.frameIn)}{lastSaved.frameOut - lastSaved.frameIn > 1 ? `–${time(lastSaved.frameOut)}` : ''}</strong>에 {lastSaved.kind === 'note' ? '메모' : '피드백'} 남김</span></div> : null}</div></aside>
     </ResizableWorkspace>
     <footer className="status-bar"><div><ShieldCheck size={17}/>원본 보존<button className="quiet shortcut-trigger" title="단축키 (?)" onClick={() => setShortcutsOpen(true)}><Keyboard size={15}/>단축키</button></div><div className="status-shortcuts" aria-label="주요 단축키"><span><kbd>Space</kbd> 재생</span><span><kbd>J</kbd><kbd>L</kbd> 5초</span><span><kbd>←</kbd><kbd>→</kbd> 1프레임 <small>(Shift 1초)</small></span><span><kbd>I</kbd><kbd>O</kbd> 구간</span><span><kbd>↑</kbd><kbd>↓</kbd> 피드백 이동</span><span><kbd>C</kbd> 피드백 쓰기</span><span><kbd>Enter</kbd> 저장</span></div><div><span className="status-media">{data.asset.width} × {data.asset.height} · 30 fps</span><span>피드백·메모 {data.comments.length}개</span>{editingMode ? <span>승인 {approved.length}개</span> : <span>로컬 자료 준비</span>}</div></footer>
@@ -640,8 +679,12 @@ export function App() {
     <Deferred when={planOpen}><PlanDialog key={data.asset.id} open={planOpen} state={data} version={version} selectedId={selectedId} shorts={layout.shorts} pasted={pastedPlan} blocked={drafts.blocked} onClose={closePlan} onOpenPlan={openPlan}/></Deferred>
     <Deferred when={premiereOpen}><PremiereExportDialog open={premiereOpen} busy={busy && premiereInFlight.current} result={premiereResult} error={premiereError} onClose={() => { if (!premiereInFlight.current) setPremiereOpen(false); }} onRetry={() => void exportPremiere()}/></Deferred>
     {error ? <div className="feedback error" role="alert"><CircleAlert size={17} aria-hidden="true"/><span>{error}</span><button className="quiet" onClick={() => void load().then(() => setError('')).catch(e => setError((e as Error).message))}>다시 연결</button><button onClick={() => setError('')} aria-label="오류 메시지 닫기"><X size={16}/></button></div> : null}
+    {!error && clips.retrySave ? <div className="feedback error" role="alert"><CircleAlert size={17} aria-hidden="true"/>
+      <span>클립 저장을 확인하지 못했습니다. 편집 내용은 이 탭에 남아 있습니다.</span>
+      <button type="button" className="quiet" onClick={clips.retrySave}>클립 다시 저장</button></div>
+      : disconnected && !error ? <div className="feedback error" role="status"><CircleAlert size={17} aria-hidden="true"/>프로젝트에 다시 연결 중입니다. 작성한 글은 이 탭에 보관됩니다.</div> : null}
     {importProgress ? <ImportProgress className="app-import-progress" state={importProgress} onCancel={importProgress.stage === 'finishing' ? undefined : cancelImport}/> : null}
-    {notice ? <div className="feedback notice" role="status"><CircleCheck size={17} aria-hidden="true"/><span>{notice.text}</span>{notice.action ? <button className="feedback-undo" disabled={busy} onClick={() => { showNotice(null); notice.action?.run(); }}>{notice.action.label === '되돌리기' ? <RotateCcw size={14}/> : null}{notice.action.label}</button> : null}<button onClick={() => showNotice(null)} aria-label="알림 닫기"><X size={16}/></button></div> : null}
+    {notice && !error && !disconnected && !clips.retrySave ? <div className="feedback notice" role="status"><CircleCheck size={17} aria-hidden="true"/><span>{notice.text}</span>{notice.action ? <button className="feedback-undo" disabled={busy} onClick={() => { showNotice(null); notice.action?.run(); }}>{notice.action.label === '되돌리기' ? <RotateCcw size={14}/> : null}{notice.action.label}</button> : null}<button onClick={() => showNotice(null)} aria-label="알림 닫기"><X size={16}/></button></div> : null}
     {showAssets ? <div className="drawer-scrim" onClick={() => setShowAssets(false)}><section className="asset-drawer" role="dialog" aria-modal="true" aria-label="에셋 보관함" onClick={e => e.stopPropagation()}><div className="panel-heading"><h2>에셋 보관함</h2><button className="quiet" onClick={() => setShowAssets(false)} aria-label="에셋 보관함 닫기"><X size={18}/></button></div><p className="subtle">참고 자료와 영상에 넣을 에셋을 구분합니다.</p>{data.attachments.length === 0 ? <p>요청 작성 영역에서 이미지를 첨부하거나 음성을 녹음하세요.</p> : data.attachments.map(a => <a className="asset-row" href={a.mediaUrl} target="_blank" rel="noreferrer" key={a.id}>{a.mimeType.startsWith('image/') ? <img src={a.mediaUrl} alt=""/> : a.mimeType.startsWith('audio/') ? <FileAudio size={24}/> : <FileIcon/>}<div><strong>{a.name}</strong><small>{a.role === 'reference' ? '스타일 참고' : a.role === 'insert' ? '영상에 삽입' : editingMode ? '편집 지시 음성' : '음성 피드백'}</small></div></a>)}</section></div> : null}
   </div>;
 }

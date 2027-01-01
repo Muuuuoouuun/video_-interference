@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { AppState, ClipMedia, ClipRender, TimelineClip, Version } from '../../../packages/core/types';
 import { CLIP_LIMIT, clipAddition, clipSequence, clipSignature, createClipPlacement, insertChange, isInsert, patchClipPlacement, placeClip, resolveClips, splitClip, type ClipChange, type ClipMode, type ClipPatch } from '../../../packages/core/timeline-clips.mjs';
 import { anchorInSequence, anchorToSequence, insertPlace } from '../../../packages/core/clip-sequence.mjs';
-import { api, isAbortError, upload } from './api';
+import { api, ConnectionError, isAbortError, upload } from './api';
 import { previewFile, type ClipPreview } from './clipPreview';
 import { time } from './format';
 import type { EditHistory } from './useDrafts';
@@ -37,6 +37,7 @@ export interface ClipWorkspace {
   onAddEffect: (file: File, position: number, cue: (clipId: string) => void) => void;
   onPlaceMedia: (id: string, position: number, mode: ClipMode, limit?: number) => void;
   onCancelUpload: () => void;
+  retrySave?: () => void;
   onChange: (id: string, patch: ClipPatch, beside?: ClipChange['beside']) => void;
   /** Switches a video between lying over the scenes and standing between them. */
   onToggleInsert: (id: string) => void;
@@ -73,6 +74,8 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   const [history, setHistory] = useState<{ undo: number | null; redo: number | null; changedAt: number }>({ undo: null, redo: null, changedAt: 0 });
   const current = useRef(items), revision = useRef(-1), projectId = useRef<string | null>(null);
   const unsaved = useRef<TimelineClip[] | null>(null), saving = useRef<Promise<boolean> | null>(null);
+  const interrupted = useRef<TimelineClip[] | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const undoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]), redoStack = useRef<{ list: TimelineClip[]; at: number }[]>([]);
   const uploadAbort = useRef<AbortController | null>(null);
 
@@ -93,6 +96,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     if (!data) return;
     if (projectId.current !== data.project.id) {
       projectId.current = data.project.id; revision.current = -1; unsaved.current = null; saving.current = null;
+      interrupted.current = null; setSaveFailed(false);
       undoStack.current = []; redoStack.current = []; countHistory();
       uploadAbort.current?.abort(); uploadAbort.current = null;
       imported.current = new WeakMap(); setPreview(null); setUploading(null); setUploaded([]); setSelectedId(null);
@@ -108,16 +112,38 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     if (saving.current) return saving.current;
     const project = projectId.current;
     const save = async () => {
+      let sent = interrupted.current;
       try {
+        if (sent) {
+          // The response could have been lost after commit. Reconcile only
+          // our own write; keep the worker's revision guard for other tabs.
+          const remote = await api<AppState>('/api/state');
+          if (projectId.current !== project) return false;
+          if (remote.project?.id !== project) throw new ConnectionError('프로젝트가 달라졌습니다.');
+          if (remote.clipRevision === revision.current + 1 && sameClips(sent, remote.clips)) {
+            revision.current = remote.clipRevision;
+            if (sameClips(current.current, remote.clips)) unsaved.current = null;
+          }
+          interrupted.current = null;
+        }
         while (unsaved.current) {
           const clips = unsaved.current; unsaved.current = null;
+          sent = clips;
           const saved = await api<{ clipRevision: number }>('/api/clips', 'PUT', { clips, revision: revision.current });
           if (projectId.current !== project) return false;
           revision.current = saved.clipRevision;
         }
+        setSaveFailed(false);
         return true;
       } catch (error) {
         if (projectId.current !== project) return false;
+        if (sent && error instanceof ConnectionError) {
+          interrupted.current = sent;
+          unsaved.current = current.current;
+          setSaveFailed(true);
+          return false;
+        }
+        interrupted.current = null; setSaveFailed(false);
         // The saved list on the server becomes the truth again, including edits made in another window.
         unsaved.current = null; revision.current = -1; saving.current = null;
         undoStack.current = []; redoStack.current = []; countHistory();
@@ -128,7 +154,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     };
     const task = save().finally(() => {
       if (saving.current === task) saving.current = null;
-      if (unsaved.current && !saving.current) void flush();
+      if (unsaved.current && !saving.current && !interrupted.current) void flush();
     });
     return saving.current = task;
   }, []);
@@ -289,7 +315,7 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
   latestSignature.current = signature;
   const startRender = useCallback(async () => {
     const target = latest.current.version;
-    if (!target || uploadAbort.current || startingRender) return;
+    if (!target || uploadAbort.current || startingRender || interrupted.current) return;
     setStartingRender(true);
     try {
       if (saving.current && !await saving.current) return;
@@ -336,8 +362,9 @@ export function useTimelineClips({ data, version, reload, onError, onNotice }: O
     onSelect: setSelectedId, onAddFiles: (files, position, mode = 'mix', limit) => void addFiles(files, position, mode, limit), onPlaceMedia: placeMedia,
     onAddEffect: (file, position, cue) => void addFiles([file], position, 'mix', undefined, cue),
     onCancelUpload: () => uploadAbort.current?.abort(),
+    retrySave: saveFailed ? () => void flush() : undefined,
     onChange: change, onToggleInsert: toggleInsert, onRemove: remove, onSplit: split, onDuplicate: duplicate,
     history: { undo: history.undo === null ? null : { at: history.undo, run: undo }, redo: history.redo === null ? null : { at: history.redo, run: redo }, changedAt: history.changedAt },
     onRender: () => void startRender(), onCancelRender: cancelRender,
-  }), [items, media, selectedId, uploading, preview, render, startingRender, signature, history, addFiles, placeMedia, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender]);
+  }), [items, media, selectedId, uploading, preview, render, startingRender, signature, history, addFiles, placeMedia, change, toggleInsert, remove, split, duplicate, undo, redo, startRender, cancelRender, saveFailed, flush]);
 }

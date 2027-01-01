@@ -62,8 +62,10 @@ test('playback plan follows the main clock: wait, start, catch up, jump, stop', 
   assert.deepEqual(plan({ seconds: 1, mediaTime: 0, mediaPaused: true }), { active: false, gain: 0, play: false, rate: 1, correcting: false, seekTo: 2 }, 'it waits on its first used frame');
   assert.equal(plan({ seconds: 1, mediaTime: 2, mediaPaused: true }).seekTo, null);
   assert.deepEqual(plan({ seconds: 4, mediaTime: 3.01 }), { active: true, gain: 1, play: true, rate: 1, correcting: false, seekTo: null });
-  assert.equal(plan({ seconds: 4, mediaTime: 2.9 }).rate, 1.05, 'slightly late plays a little faster');
-  assert.equal(plan({ seconds: 4, mediaTime: 3.1 }).rate, 0.95);
+  assert.equal(plan({ seconds: 4, mediaTime: 2.9 }).rate, 1.012, 'music catches up gradually');
+  assert.equal(plan({ seconds: 4, mediaTime: 3.1 }).rate, 0.988);
+  assert.equal(plan({ seconds: 4, mediaTime: 3.05 }).rate, 1, 'a small clock mismatch leaves the tempo alone');
+  assert.equal(planClipPlayback({ ...clip, kind: 'video' }, { playing: true, mediaPaused: false, seconds: 4, mediaTime: 2.9 }).rate, 1.05);
   assert.equal(plan({ seconds: 4, mediaTime: 2.98 }).correcting, false); assert.equal(plan({ seconds: 4, mediaTime: 2.98, correcting: true }).correcting, true, 'a correction finishes before it stops');
   assert.equal(plan({ seconds: 8, mediaTime: 3 }).seekTo, 7, 'a jump of the main video is followed at once');
   assert.equal(plan({ seconds: 8, mediaTime: 3, mediaSeeking: true }).seekTo, null, 'seeks do not pile up');

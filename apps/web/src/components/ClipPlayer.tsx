@@ -58,13 +58,21 @@ interface ElementProps {
 function ClipElement({ clip, muted, local, converted, register, onReady, onSettled, onFailed, onTime }: ElementProps) {
   const ref = useRef<HTMLMediaElement>(null);
   useLayoutEffect(() => ref.current ? register(clip.id, ref.current) : undefined, [clip.id, register]);
-  // Retain one decoder while a compatible file finishes saving. A transcoded
-  // file or failed local decode switches to the validated copy instead.
-  const [initial, setInitial] = useState(local);
-  const file = converted ? undefined : initial;
+  // Replacing src while a dropped MP3 is playing flushes the decoder and
+  // audibly restarts the clip. Use the worker's seekable copy at the next
+  // pause. A local decode failure still falls back immediately.
+  const [file, setFile] = useState(local);
   useLocalMedia(ref, file);
+  useLayoutEffect(() => {
+    const media = ref.current;
+    if (!media || !file || !converted) return;
+    const switchWhenIdle = () => { if (media.paused || media.ended) setFile(undefined); };
+    switchWhenIdle();
+    media.addEventListener('pause', switchWhenIdle);
+    return () => media.removeEventListener('pause', switchWhenIdle);
+  }, [file, converted]);
   const error = () => {
-    if (file) setInitial(undefined);
+    if (file) setFile(undefined);
     else if (clip.mediaUrl) onFailed(clip.id);
   };
   const shared = { src: file ? undefined : clip.mediaUrl || undefined, muted, preload: 'auto' as const, onLoadedMetadata: onReady, onCanPlay: onReady, onSeeked: () => onSettled(clip.id), onError: error, onTimeUpdate: () => onTime(clip.id), onEnded: () => onTime(clip.id) };
@@ -128,7 +136,7 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
     for (const clip of latest.current) {
       const element = elements.current.get(clip.id);
-      if (!element) continue;
+      if (!element || !element.hasAttribute('src')) continue;
       const entry = memory(clip.id);
       if (entry.failed) continue;
       if (cues.heard.has(clip.id)) {
@@ -213,6 +221,13 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
   }
 
   const failedClip = clips.find(clip => clip.id === failedId);
+  function reloadClip(id: string) {
+    const element = elements.current.get(id);
+    if (!element) return;
+    playback.current.delete(id);
+    setFailedId(null);
+    element.load();
+  }
   return <>
     <div className="vi-clip-stage" ref={stage} style={style} aria-hidden="true">
       {near.map(clip => <ClipElement key={clip.id} clip={clip} muted={muted}
@@ -220,6 +235,6 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
         register={register} onReady={sync} onSettled={settled} onFailed={failed} onTime={timed}/>)}
     </div>
     {blocked ? <button type="button" className="vi-clip-unblock" onClick={allowSound}>브라우저가 얹은 소리를 막았습니다 · 눌러서 켜기</button>
-      : failedClip ? <p className="vi-clip-unblock" role="alert">‘{failedClip.name}’을 재생하지 못했습니다. 클립을 지우고 다시 얹어 주세요.</p> : null}
+      : failedClip && near.includes(failedClip) ? <button type="button" className="vi-clip-unblock" onClick={() => reloadClip(failedClip.id)}>‘{failedClip.name}’ 연결 실패 · 다시 불러오기</button> : null}
   </>;
 }

@@ -71,6 +71,25 @@ async function open(map, options, playerOptions = {}) {
   return { stage, player, first, second, seen };
 }
 
+test('an external monitor stays the only audio output across time updates and seeks', async () => {
+  const { stage, first, player } = await open(segments([0, 1200]));
+  first.dataset.externalAudio = 'true';
+  first.volume = 0;
+  const started = player.play();
+  await stage.run(700);
+  await started;
+  first.fire('timeupdate');
+  player.currentTime = 20;
+  await stage.run(300);
+  assert.equal(first.volume, 0);
+  player.muted = true;
+  assert.equal(first.muted, true);
+  delete first.dataset.externalAudio;
+  player.volume = 0.75;
+  assert.equal(first.volume, 0.75);
+  player.destroy();
+});
+
 test('runs split only where the file jumps, and joints say what is missing', () => {
   const map = segments([0, 90], [90, 150, 2], [210, 300]);
   assert.deepEqual(playbackRuns(map).map(run => [run.sourceIn, run.sourceOut, run.segments.length]), [[0, 150, 2], [210, 300, 1]]);

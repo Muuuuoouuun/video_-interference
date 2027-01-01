@@ -68,6 +68,9 @@ export function createTimelinePlayer({ amplify = null, ...environment } = {}) {
   const emit = (...types) => queueMicrotask(() => { for (const type of types) dispatch(type); });
   const setRate = (element, value) => { const next = clamp(value, MIN_RATE, MAX_RATE); if (Math.abs(element.playbackRate - next) > 0.001) element.playbackRate = next; };
   function setLevel(element, gain) {
+    // An optional desktop monitor owns output for this element. Reopening
+    // its browser volume on every timeupdate would double the soundtrack.
+    if (element.dataset.externalAudio === 'true') return;
     const level = Math.max(0, volume * gain), plain = Math.min(1, level);
     if (Math.abs(element.volume - plain) > 0.001) element.volume = plain;
     amplify?.set(element, Math.max(1, level));

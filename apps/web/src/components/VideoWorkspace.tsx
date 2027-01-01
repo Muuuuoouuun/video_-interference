@@ -87,6 +87,7 @@ type VideoRect = { left: number; top: number; width: number; height: number };
 export interface VideoWorkspaceHandle {
   /** The version frame on screen; over an inserted video, the scene right behind it. */
   readFrame: () => number;
+  isPlaying: () => boolean;
   pauseAndReadFrame: () => number;
   /** The same moment on the joined timeline, where clips are placed. */
   pauseAndReadPosition: () => number;
@@ -194,6 +195,26 @@ export function VideoWorkspace({ shorts = false, version, versions, asset, comme
   const [overlayToolsHost, setOverlayToolsHost] = useState<HTMLDivElement | null>(null);
   const [videoRect, setVideoRect] = useState<VideoRect>({ left: 0, top: 0, width: 0, height: 0 });
   const [mediaError, setMediaError] = useState(false);
+  const [mediaAttempt, setMediaAttempt] = useState(0);
+  const mediaRetries = useRef(0);
+  const retryMedia = useCallback(() => {
+    mediaRetries.current++;
+    setMediaReady(false); setMediaError(false);
+    setMediaAttempt(attempt => attempt + 1);
+  }, []);
+  useEffect(() => {
+    // A short-lived "canplay" followed by another error is still the same
+    // outage. Reset the retry budget only after the new element settles.
+    const retries = mediaRetries.current;
+    if (!mediaError) {
+      if (!mediaReady || !retries) return;
+      const stable = window.setTimeout(() => { mediaRetries.current = 0; }, 5000);
+      return () => window.clearTimeout(stable);
+    }
+    const timer = retries < 3 ? window.setTimeout(retryMedia, 1500 * (retries + 1)) : undefined;
+    window.addEventListener('online', retryMedia);
+    return () => { window.clearTimeout(timer); window.removeEventListener('online', retryMedia); };
+  }, [mediaError, mediaReady, retryMedia]);
   const [playError, setPlayError] = useState('');
   const durationFrames = Math.max(1, version.durationFrames);
   const frame = clamp(currentFrame, 0, durationFrames - 1);
@@ -372,6 +393,7 @@ export function VideoWorkspace({ shorts = false, version, versions, asset, comme
 
   useLayoutEffect(() => {
     // The steps of a draft and its original share one file, which is loaded already.
+    mediaRetries.current = 0;
     setMediaReady((videoRef.current?.readyState ?? 0) >= 2);
     clock.seek(currentFrameRef.current); setInsertPoint(null);
     pauseVideo(); lastEmittedFrame.current = null;
@@ -697,7 +719,7 @@ export function VideoWorkspace({ shorts = false, version, versions, asset, comme
     if (edit.type === 'cut' || edit.type === 'trim') seekFrame(quick.joints.find(item => item.edit?.key === key)?.joint.at ?? edit.at);
     else if (edit.ranges.length && !isShownAt(edit.ranges, here)) seekFrame(edit.ranges[0].frameIn);
   }, [drafts?.edits, pauseAndReadFrame, selectEdit]);
-  useImperativeHandle(playbackRef, () => ({ readFrame, pauseAndReadFrame, pauseAndReadPosition, openEdit }), [readFrame, pauseAndReadFrame, pauseAndReadPosition, openEdit]);
+  useImperativeHandle(playbackRef, () => ({ readFrame, isPlaying: isRunning, pauseAndReadFrame, pauseAndReadPosition, openEdit }), [readFrame, isRunning, pauseAndReadFrame, pauseAndReadPosition, openEdit]);
   const openJoint = useCallback((edit: DraftEdit, joint: TimelineJoint) => { editActionsRef.current.selectClip(null); editActionsRef.current.quick.onSelect(edit.key, joint); editActionsRef.current.seekFrame(joint.at); }, []);
   const trimJoint = useCallback<typeof quick.onTrim>(async (...change) => {
     trimming.current = true;
@@ -902,7 +924,7 @@ export function VideoWorkspace({ shorts = false, version, versions, asset, comme
       data-timeline-compact={compactTimeline} data-timeline-simple={simpleTimeline && !compactTimeline} aria-label="영상과 시간별 피드백 작업 공간" {...clipDropEvents}>
       <VerticalWorkspaceLayout shorts={split} compact={compactTimeline} simple={simpleTimeline} extraHeight={Math.max(clipRows ? clipLanesHeight + CLIP_BAR_HEIGHT : 0, lanesHeight + (clipRows ? CLIP_BAR_HEIGHT : 0) - DOCK_ROOM)} viewer={<><div className={`vi-viewer${compareVersion ? ' vi-viewer-comparing' : ''}`}>
         <div className={`vi-video-surface${preview.hand && preview.rect.zoom > 1 ? ' vi-hand-mode' : ''}${preview.panning ? ' vi-panning' : ''}`} ref={surfaceRef} {...preview.events}>
-          <VersionVideo playerRef={videoRef} version={version} asset={asset} frame={frame} style={overlayStyle} muted={muted} label={`${versionName(version)} 영상`} hiddenEditId={captionShown ? caption?.id ?? undefined : undefined}
+          <VersionVideo key={mediaAttempt} playerRef={videoRef} version={version} asset={asset} frame={frame} style={overlayStyle} muted={muted} label={`${versionName(version)} 영상`} hiddenEditId={captionShown ? caption?.id ?? undefined : undefined}
             onLoadedMetadata={() => { const video = videoRef.current; if (video) { video.currentTime = frameSeconds(currentFrameRef.current); video.playbackRate = playbackRate; } measureVideo(); }}
             onLoadedData={() => setMediaReady(true)} onCanPlay={() => setMediaReady(true)}
             onTimeUpdate={() => samplePlayback(true)} onSeeked={() => { playback.observeSeeked(); samplePlayback(true); }}
@@ -910,13 +932,14 @@ export function VideoWorkspace({ shorts = false, version, versions, asset, comme
             onPause={() => { const state = mediaState(); if (!state.paused || playback.playingRequested && (state.ended ? stepSequence() : clock.gap)) return; setPlaying(false); applyPlayback(playback.observePause(state)); }}
             onEnded={() => { if (!mediaState().ended || clock.gap) return; setPlaying(false); samplePlayback(true); }}
             onError={() => { pauseVideo(); setMediaReady(false); setMediaError(true); }} onClick={pressPicture}/>
-          {clips && playingClips.length ? <ClipPlayer videoRef={videoRef} cues={cues} bypassId={bypassId} stageRef={stageRef} clock={clock} isRunning={isRunning} onInsertTime={sampleInsert} clips={playingClips} preview={pendingClip} media={clips.media} position={position} muted={muted} style={overlayStyle}/> : null}
+          {clips && playingClips.length ? <ClipPlayer key={`clips-${mediaAttempt}`} videoRef={videoRef} cues={cues} bypassId={bypassId} stageRef={stageRef} clock={clock} isRunning={isRunning} onInsertTime={sampleInsert} clips={playingClips} preview={pendingClip} media={clips.media} position={position} muted={muted} style={overlayStyle}/> : null}
           <OverlayEditor drawings={drawings} currentFrame={frame} fallbackFrame={annotationFrame} onFrameSelect={seekFrame} onChange={onDrawingsChange} viewport={preview.rect} enabled={!playing && !imageOverlay && !insertHere} disabledLabel={playing ? undefined : ''} blocked={Boolean(imageOverlay) || editingLocked} blockedLabel={imageOverlay ? '이미지 배치 중' : editingLockLabel ?? '피드백 저장·녹음·첨부 중'} readOnly={annotationsReadOnly} onToolSelect={beginDrawing} onPause={pauseVideo} onBackgroundClick={pressPicture} toolbarHost={overlayToolbarHost} toolsHost={compactTimeline ? null : overlayToolsHost} resetKey={drawingHistoryKey ?? `${version.id}:draft`} onHistoryChange={onDrawingHistoryChange} onInsertDrawings={onInsertDrawings} onCreate={onDrawingCreate} />
           {caption && captionShown ? <CaptionLayer caption={caption} editor={quick.caption} picture={picture} style={overlayStyle} disabled={quick.disabled} onPress={quick.onEditCaption}/> : null}
           {imageOverlay && !insertHere ? <div className="vi-image-placement-layer" style={overlayStyle}><ImagePlacementOverlay key={imageOverlay.id} preview={imageOverlay} onEditStart={pauseVideo} /></div> : null}
           {compareVersion ? <span className="vi-viewer-label">{versionName(version)} · 지금 보는 버전</span> : null}
           {clipDrop !== null ? <div className="vi-clip-drop" role="status"><strong>{dropCut ? `${timecode(dropCut.startFrame)}에 끼워 넣기` : `${positionLabel(clipDrop.position)}에 얹기`}</strong><span>{dropCut ? '뒤 장면이 그만큼 밀려납니다. 아래 줄에 놓으면 덮어 얹습니다.' : '음악·영상 파일을 놓으면 렌더 없이 바로 재생됩니다. 영상을 장면 줄에 놓으면 사이에 끼워집니다.'}</span></div> : null}
-          {mediaError ? <div className="vi-media-error">영상을 불러오지 못했습니다.<span>영상 파일과 로컬 서버 연결을 확인하세요.</span></div> : null}
+          {mediaError ? <div className="vi-media-error" role="alert">영상을 불러오지 못했습니다.<span>영상 파일과 로컬 서버 연결을 확인하세요.</span>
+            <button type="button" className="secondary" onClick={retryMedia}>이 위치에서 다시 연결</button></div> : null}
         </div>
         {compareVersion ? <div className="vi-compare-surface">
           <VersionVideo playerRef={compareRef} version={compareVersion} asset={asset} frame={comparisonFrame ?? undefined} muted label={`비교 버전 ${versionName(compareVersion)}`} style={{ '--vi-aspect': `${asset.width} / ${asset.height}`, '--vi-ratio': asset.width / asset.height } as CSSProperties}

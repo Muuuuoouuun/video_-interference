@@ -31,6 +31,7 @@
 .vi-viewer-label { position: absolute; top: 10px; left: 10px; z-index: 3; padding: 5px 8px; background: rgb(16 18 20 / 85%); border: 1px solid #394147; border-radius: 4px; color: #eef1f3; font-size: 11px; pointer-events: none; }
 .vi-drawing-hint { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 3; background: rgb(16 18 20 / 88%); padding: 7px 10px; border-radius: 4px; color: #bcf7de; font-size: 11px; white-space: nowrap; pointer-events: none; }
 .vi-media-error, .vi-compare-gap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px; text-align: center; padding: 20px; font-size: 13px; background: rgb(10 12 13 / 88%); }
+.vi-media-error { z-index: 10; }
 .vi-media-error span { font-size: 11px; color: #9ca5ad; }
 .vi-compare-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px; background: rgb(16 18 20 / 85%); color: #9ca5ad; font-size: 11px; text-align: center; }
 .vi-player-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0 15px; border-bottom: 1px solid #2b3035; flex-wrap: wrap; }
