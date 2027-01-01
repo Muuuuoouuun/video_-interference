@@ -130,8 +130,10 @@ export function useDrafts({ data, version, blocked, onState, onError, onNotice }
       const known = new Set(before.drafts.map(item => item.id)), next = { ...state, project: { ...state.project, activeVersionId: before.project.activeVersionId } };
       latest.current.data = next; latest.current.onState(next);
       return state.drafts.filter(item => !known.has(item.id) && !item.deletedAt);
-    }).catch(() => []);
-    tail.current = task;
+    });
+    // Let the connection monitor retry a failed read without poisoning
+    // the edit chain or reporting success for an unavailable workspace.
+    tail.current = task.catch(() => []);
     return task;
   }, []);
 

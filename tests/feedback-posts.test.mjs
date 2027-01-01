@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFeedbackPosts } from '../packages/core/feedback-posts.mjs';
+import { createFeedbackPosts, hasMatchingFeedback } from '../packages/core/feedback-posts.mjs';
 
 function draft(text, frame, versionId = 'v1') {
   return { text, versionId, kind: 'request', category: 'audio', sceneDescription: '', savedAt: null,
@@ -10,6 +10,18 @@ const memory = () => {
   const m = new Map();
   return { getItem: k => m.get(k), setItem: (k,v) => m.set(k,v), removeItem: k => m.delete(k) };
 };
+
+test('a lost response can show a matching new comment without treating a previous one as confirmation', () => {
+  const body = { ...draft(' 두 번째 후렴 ', 22), savedAt: '2027-01-01T01:00:00.000Z' };
+  const match = { text: '두 번째 후렴', versionId: 'v1', frameIn: 22, frameOut: 23, category: 'audio', createdAt: '2027-01-01T01:00:00.010Z' };
+  assert.equal(hasMatchingFeedback(body, [match]), true);
+  for (const patch of [{ createdAt: '2027-01-01T00:59:59.000Z' }, { versionId: 'v2' }, { kind: 'note' },
+    { frameOut: 27 }, { contextFrame: 10 }, { text: '다른 문장' }, { deletedAt: match.createdAt },
+    { sceneDescription: '장면' }, { category: 'video' }, { voiceAssetId: 'v' }, { attachmentIds: ['a'] }]) {
+    assert.equal(hasMatchingFeedback(body, [{ ...match, ...patch }]), false);
+  }
+  assert.equal(hasMatchingFeedback({ ...body, kind: 'note' }, [{ ...match, kind: 'note', category: undefined }]), true);
+});
 
 test('typing through a slow save preserves order, text and separate frames after a lost reply', async () => {
   const storage = memory(), posts = createFeedbackPosts('v1', 300, storage);

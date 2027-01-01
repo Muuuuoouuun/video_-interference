@@ -17,12 +17,13 @@ interface Options {
  */
 export function useOutsideDrafts({ data, paused, onRefresh, onArrive }: Options) {
   const [disconnected, setDisconnected] = useState(false);
+  const [check, setCheck] = useState(0);
   const latest = useRef({ data, paused, onRefresh, onArrive });
   latest.current = { data, paused, onRefresh, onArrive };
   const project = data?.project.id;
   useEffect(() => {
     if (!project) return;
-    let stopped = false, looking = false, timer = 0, needsRefresh = false;
+    let stopped = false, looking = false, timer = 0, needsRefresh = check > 0;
     const controller = new AbortController();
     const look = async () => {
       window.clearTimeout(timer);
@@ -34,12 +35,12 @@ export function useOutsideDrafts({ data, paused, onRefresh, onArrive }: Options)
           const { data, paused, onRefresh } = latest.current;
           if (stopped) return;
           if (pulse.project !== data?.project.id) throw new Error('Project changed');
-          setDisconnected(false);
           if (!paused && (needsRefresh || pulse.drafts !== data?.drafts.length)) {
             const fresh = await onRefresh();
             needsRefresh = false;
             if (!stopped && fresh.length) latest.current.onArrive(fresh);
           }
+          if (!stopped) setDisconnected(false);
         } catch {
           if (!stopped) { needsRefresh = true; setDisconnected(true); }
         }
@@ -48,12 +49,12 @@ export function useOutsideDrafts({ data, paused, onRefresh, onArrive }: Options)
       if (!stopped) timer = window.setTimeout(look, LOOK_EVERY);
     };
     const back = () => { if (document.visibilityState === 'visible') void look(); };
-    timer = window.setTimeout(look, LOOK_EVERY);
+    timer = window.setTimeout(look, needsRefresh ? 0 : LOOK_EVERY);
     document.addEventListener('visibilitychange', back); window.addEventListener('focus', back); window.addEventListener('online', back);
     return () => {
       stopped = true; controller.abort(); window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); window.removeEventListener('online', back);
     };
-  }, [project]);
-  return disconnected;
+  }, [project, check]);
+  return { disconnected, recheck: () => setCheck(n => n + 1) };
 }

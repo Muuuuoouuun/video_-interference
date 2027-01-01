@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Paperclip, Mic, FileAudio, Square, Send, LoaderCircle, Clock3, Brackets, Plus, ChevronUp, X, PencilLine } from 'lucide-react';
-import type { Attachment, Drawing, FeedbackCategory } from '../../../../packages/core/types';
+import { hasMatchingFeedback } from '../../../../packages/core/feedback-posts.mjs';
+import type { Attachment, Comment, Drawing, FeedbackCategory } from '../../../../packages/core/types';
 import { time } from '../format';
 import { upload } from '../api';
 import { acquireMicrophone, stopMicrophone } from '../../../../packages/core/microphone-session.mjs';
@@ -24,7 +25,7 @@ const PLACEHOLDERS: Record<FeedbackCategory | 'note', string> = {
 };
 export interface RequestAnchor { in: number; out: number; contextFrame?: number; drawings?: Drawing[] }
 export interface RequestOptions { kind: 'request' | 'note'; category?: FeedbackCategory; interpretNow: boolean; sceneDescription?: string; textOnly?: boolean }
-interface Props { onQuickFeedback?: (preset: FeedbackPreset) => void; range: { in: number; out: number }; currentFrame:number; drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; onStartText?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
+interface Props { comments: Comment[]; onQuickFeedback?: (preset: FeedbackPreset) => void; range: { in: number; out: number }; currentFrame:number; drawingContextFrame?: number; drawings: Drawing[]; busy: boolean; editingMode?: boolean; anchorMode?: 'point' | 'range'; onAnchorModeChange?: (mode: 'point' | 'range') => void; onClearRange?: () => void; onBeginWriting?: () => number | undefined; onStartText?: () => number | undefined; textareaRef: React.RefObject<HTMLTextAreaElement | null>; onSubmit: (text: string, attachmentIds: string[], voiceId?: string, anchor?: RequestAnchor, options?: RequestOptions) => Promise<void>; onError: (message: string) => void; onActivityChange?: (active: boolean) => void; onAnchorLockChange?: (locked: boolean) => void; onDraftChange?: (hasContent: boolean) => void; draftVersionId?: string; durationFrames?: number; onRestoreDraft?: (anchor: ComposerDraftAnchor) => boolean }
 function readStoredDraft(versionId?: string, durationFrames?: number): ComposerDraft | null {
   if (!versionId) return null;
   try { return decodeComposerDraft(window.localStorage.getItem(COMPOSER_DRAFT_KEY), versionId, durationFrames); } catch { return null; }
@@ -32,7 +33,7 @@ function readStoredDraft(versionId?: string, durationFrames?: number): ComposerD
 function writeStoredDraft(raw: string | null) {
   try { if (raw) window.localStorage.setItem(COMPOSER_DRAFT_KEY, raw); else window.localStorage.removeItem(COMPOSER_DRAFT_KEY); } catch { /* Drafts still work in memory without storage. */ }
 }
-export function Composer({ onQuickFeedback, range, currentFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, onStartText, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
+export function Composer({ comments, onQuickFeedback, range, currentFrame, drawingContextFrame, drawings, busy, editingMode = false, anchorMode = 'point', onAnchorModeChange, onClearRange, onBeginWriting, onStartText, textareaRef, onSubmit, onError, onActivityChange, onAnchorLockChange, onDraftChange, draftVersionId, durationFrames, onRestoreDraft }: Props) {
   // A typed draft survives reloads and crashes. Recovery is offered, never applied silently, so the anchor stays explicit.
   const [recovery, setRecovery] = useState<ComposerDraft | null>(() => readStoredDraft(draftVersionId, durationFrames));
   const lastStoredDraft = useRef<string | null | undefined>(null);
@@ -244,6 +245,7 @@ export function Composer({ onQuickFeedback, range, currentFrame, drawingContextF
     finally { submitting.current = false; if (mounted.current) setSaving(false); }
   }
   const failed = posts.failed;
+  const matched = useMemo(() => failed && hasMatchingFeedback(failed.draft, comments), [failed, comments]);
   return <div className="composer-wrap"><form className={`composer${draggingImage ? ' composer-dragging' : ''}`}
     onPaste={event => { const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/') || file.type.startsWith('audio/')); if (files.length) { event.preventDefault(); void attachFiles(files); } }}
     onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); dragDepth.current++; setDraggingImage(true); } }}
@@ -255,11 +257,11 @@ export function Composer({ onQuickFeedback, range, currentFrame, drawingContextF
     <input hidden type="file" accept="audio/*,.m4a,.mp3,.wav,.aac,.ogg,.opus,.flac" ref={voiceInputRef} onChange={event => { const files = Array.from(event.target.files ?? []); if (files.length) void attachFiles(files); event.target.value = ''; }}/>
     {recovery ? <div className="composer-recovery" role="status"><p><strong>저장하지 않은 {recovery.kind === 'note' ? '메모' : '피드백'} 초안이 있습니다</strong><span>{recovery.anchor.mode === 'range' ? `${time(recovery.anchor.in)}–${time(recovery.anchor.out)}` : time(recovery.anchor.contextFrame)} · “{(recovery.text || recovery.sceneDescription).trim().slice(0, 40)}{(recovery.text || recovery.sceneDescription).trim().length > 40 ? '…' : ''}”</span><small>글과 시점만 복구합니다. 그림·이미지·음성은 다시 추가해 주세요.</small></p><div><button type="button" className="secondary" disabled={hasDraft || anchorLocked} title={hasDraft ? '지금 작성 중인 내용을 저장하거나 비운 뒤 복구할 수 있습니다.' : '초안을 작성 시점으로 복구'} onClick={restoreDraft}>복구</button><button type="button" className="quiet" disabled={saving} onClick={discardDraft}>버리기</button></div></div> : null}
     {failed ? <div className="composer-recovery" role="alert">
-      <p><strong>{time(failed.draft.anchor.contextFrame)} · 저장 미확인</strong>
+      <p><strong>{time(failed.draft.anchor.contextFrame)} · {matched ? '같은 글이 목록에 있습니다' : '저장 미확인'}</strong>
         <span>{(failed.draft.text || failed.draft.sceneDescription).slice(0, 50)}</span>
-        <small>{failed.error} 중복 저장을 피하려면 댓글을 먼저 확인하세요.</small></p>
-      <div><button type="button" className="secondary" disabled={hasDraft || anchorLocked} onClick={() => restore(failed.draft)}>글 복구</button>
-        <button type="button" className="quiet" onClick={() => posts.remove(failed.draft)}>목록에서 지우기</button></div>
+        <small>{matched ? '시점과 내용이 같습니다. 확인을 누르면 이 안내만 닫힙니다.' : `${failed.error} 중복 저장을 피하려면 댓글을 먼저 확인하세요.`}</small></p>
+      <div><button type="button" className="secondary" disabled={hasDraft || anchorLocked} onClick={() => restore(failed.draft)}>{matched ? '별도 글로 복구' : '글 복구'}</button>
+        <button type="button" className="quiet" onClick={() => posts.remove(failed.draft)}>{matched ? '확인' : '임시 글 지우기'}</button></div>
     </div> : null}
     <div className="composer-context">
       <span className="composer-time-chip"><Clock3 size={13} aria-hidden="true"/><span className="composer-anchor-label" data-voice={hasVoice || Boolean(pendingVoice)}>{hasVoice || pendingVoice ? '음성 기준' : pinnedFrame !== undefined ? '입력 시점' : '현재 시점'}</span><strong>{time(displayPoint ? displayedRange.in : displayedContextFrame)}</strong></span>

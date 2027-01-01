@@ -1,5 +1,18 @@
 import { decodeComposerDraft } from './composer-draft.mjs';
 
+// The worker assigns IDs. An exact new match is useful evidence after a
+// dropped reply, but it could also be a second tab. Never delete either copy.
+export function hasMatchingFeedback(draft, comments) {
+  const { anchor, kind } = draft;
+  const since = Date.parse(draft.savedAt);
+  return Number.isFinite(since) && comments.some(c =>
+    !c.deletedAt && c.versionId === draft.versionId && Date.parse(c.createdAt) >= since &&
+    c.frameIn === anchor.in && c.frameOut === anchor.out && (c.contextFrame ?? c.frameIn) === anchor.contextFrame &&
+    (c.kind ?? 'request') === kind && (kind === 'note' || c.category === draft.category) &&
+    c.text === draft.text.trim() && (c.sceneDescription ?? '') === draft.sceneDescription.trim() &&
+    !c.voiceAssetId && !c.drawings?.length && !c.attachmentIds?.length);
+}
+
 // Keep independent queues for each version. Send in order and keep the
 // original time with each message, even if the next sentence is already in
 // the editor. A lost response does not imply the POST failed, so never

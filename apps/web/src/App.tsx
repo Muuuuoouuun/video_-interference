@@ -11,7 +11,7 @@ import { followFrame, followRange } from '../../../packages/core/live-version.mj
 import { placeMarkers } from '../../../packages/core/review-markers.mjs';
 import { createProjectedRequestDraft, planPlayerCompose } from '../../../packages/core/request-draft.mjs';
 import { drawingFrame, groupDrawings, projectDrawings } from '../../../packages/core/drawing-anchors.mjs';
-import { api, isAbortError, upload } from './api';
+import { api, ConnectionError, isAbortError, upload } from './api';
 import { ImportProgress, type ImportProgressState } from './components/ImportProgress';
 import { time } from './format';
 import { FeedbackExportDialog } from './components/FeedbackExportDialog';
@@ -119,8 +119,9 @@ export function App() {
   const feedbackCollapseRef = useRef<HTMLButtonElement>(null);
   const workspacePlaybackRef = useRef<VideoWorkspaceHandle>(null);
   const markerRequests = useRef(new Set<string>());
-  const load = useCallback(async () => {
-    const state = await api<BootstrapState>('/api/state');
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const state = await api<BootstrapState>('/api/state', 'GET', undefined, signal);
+    signal?.throwIfAborted();
     setLocalOnly(Boolean(state.capabilities.localOnly));
     if ('empty' in state) { setEmpty(true); setData(null); return state; }
     setEmpty(false); setData(state);
@@ -133,17 +134,20 @@ export function App() {
   }, []);
   const [bootAttempt, setBootAttempt] = useState(0);
   useEffect(() => {
-    if (empty || data) return;
-    let cancelled = false, timer = 0;
+    // A file import already reloads state and restores its preview position.
+    // A late response to a previous boot attempt must not replace it.
+    if (empty || data || loadingFile) return;
+    const controller = new AbortController();
+    let timer = 0;
     const retry = () => setBootAttempt(attempt => attempt + 1);
-    void load().then(() => { if (!cancelled) setError(''); }).catch(error => {
-      if (cancelled) return;
+    void load(controller.signal).then(() => { if (!controller.signal.aborted) setError(''); }).catch(error => {
+      if (controller.signal.aborted) return;
       setError(error.message);
       timer = window.setTimeout(retry, Math.min(10_000, 1000 * (bootAttempt + 1)));
     });
     window.addEventListener('online', retry);
-    return () => { cancelled = true; window.clearTimeout(timer); window.removeEventListener('online', retry); };
-  }, [load, empty, data, bootAttempt]);
+    return () => { controller.abort(); window.clearTimeout(timer); window.removeEventListener('online', retry); };
+  }, [load, empty, data, loadingFile, bootAttempt]);
   useEffect(() => { if (!notice) return; const timeout = setTimeout(() => showNotice(null), notice.action ? 9000 : 5000); return () => clearTimeout(timeout); }, [notice]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -342,6 +346,11 @@ export function App() {
       const comment = await api<Comment>('/api/comments', 'POST', {
         versionId: version.id, frameIn: anchor.in, frameOut: anchor.out, contextFrame: anchor.contextFrame,
         kind: options.kind, category: options.category, sceneDescription: options.sceneDescription, text, drawings: [], attachmentIds: [],
+      }).catch(error => {
+        // A short outage may go unnoticed between two successful pulses.
+        // Re-read the list once instead of repeating a possibly saved POST.
+        if (error instanceof ConnectionError) recheck();
+        throw error;
       });
       setData(state => !state || !state.versions.some(item => item.id === version.id) || state.comments.some(item => item.id === comment.id)
         ? state : { ...state, comments: [...state.comments, comment] });
@@ -376,7 +385,7 @@ export function App() {
     const draft = fresh.at(-1)!;
     setNotice(`‘${draft.label}’ 편집안${fresh.length > 1 ? ` 외 ${fresh.length - 1}개가` : '이'} 도착했습니다. 렌더 없이 바로 볼 수 있습니다.`, () => showDraft.current(draft.id), '열어 보기');
   }, [setNotice]);
-  const disconnected = useOutsideDrafts({ data, paused: busy || loadingFile, onRefresh: drafts.onRefresh, onArrive: announceDrafts });
+  const { disconnected, recheck } = useOutsideDrafts({ data, paused: busy || loadingFile, onRefresh: drafts.onRefresh, onArrive: announceDrafts });
   useEffect(() => {
     // An AI's answer can be pasted anywhere in the app; a text field keeps what is pasted into it.
     const paste = (event: ClipboardEvent) => {
@@ -668,7 +677,7 @@ export function App() {
         {showsEdits ? <EditList heading={heading} headerActions={feedbackHeaderActions} drafts={drafts} disabled={working} feedbackNumber={feedbackNumber} onOpen={openEdit} onOpenFeedback={openFeedback}/> : null}
         <RequestPanel hidden={showsEdits} heading={heading} headerActions={feedbackHeaderActions} keyboardEnabled={feedbackPanelOpen && !showsEdits} editingMode={editingMode} revealToken={feedbackRevealToken} comments={data.comments} versions={data.versions} currentVersion={version} onSelectAuthored={selectAuthored} onDraftChange={setSupplementDraft} ops={data.ops} selectedId={selectedId} busy={working} onSelect={selectComment} onOp={onOp} onInterpret={onInterpret} onPrepareContextBundle={onPrepareContextBundle} onSupplement={onSupplement} onEditComment={onEditComment} onDeleteComment={onDeleteComment} attachments={data.attachments} previewOpId={previewOpId} onPreviewOverlay={previewOverlay} onTranscribe={data.capabilities.transcription ? onTranscribe : undefined} transcribingId={transcribingId}/>
         {selectedComment && !showsEdits ? <details className="saved-context-details" key={selectedComment.id}><summary>선택한 댓글 · 구간·마크업 재사용</summary><SavedRequestContext comment={selectedComment} projection={projection} drawingGroups={savedDrawingGroups} deletedDrawingCount={drawingProjections.filter(item => item.status === 'deleted').length} unavailableDrawingCount={drawingProjections.filter(item => item.status === 'unavailable').length} versionLabel={versionName(version)} selectedRangeIndex={selectedRangeIndex} hasDraft={draftPending} hasDrawingHistory={drawingHistoryAvailable} busy={busy || loadingFile || composerActive || layerDraftOpen} onRangeSelect={index => selectComment(selectedComment, index, true)} onCompose={composeFromSaved}/></details> : null}
-        <Composer onStartText={startText} onQuickFeedback={supplementDraft || draftReturnable ? undefined : onQuickFeedback} onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || savingFeedback || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
+        <Composer comments={data.comments} onStartText={startText} onQuickFeedback={supplementDraft || draftReturnable ? undefined : onQuickFeedback} onBeginWriting={() => selectedComment ? composeAtPlayhead(false) : workspacePlaybackRef.current?.pauseAndReadFrame()} anchorMode={selectedComment && !draftReturnable ? 'point' : feedbackAnchorMode} onAnchorModeChange={changeAnchorMode} onClearRange={() => changeAnchorMode('point')} editingMode={editingMode} range={range} currentFrame={selectedComment && draftReturnable ? draftFrame.current : currentFrame} drawingContextFrame={drawingContext.current} drawings={drawings} busy={busy || savingFeedback || loadingFile || layerDraftOpen} textareaRef={textareaRef} onSubmit={onSubmit} onError={setError} onActivityChange={setComposerActive} onAnchorLockChange={setVoiceAnchorLocked} onDraftChange={setDraftContent} draftVersionId={version.draftId ?? version.id} durationFrames={version.durationFrames} onRestoreDraft={restoreDraftAnchor}/>
         {editingMode ? <div className="interpreter-note"><Info size={14}/><span>{data.capabilities.interpreterLabel}</span></div> : lastSaved ? <div className="interpreter-note last-saved-note" role="status"><Check size={14}/><span><strong>{time(lastSaved.frameIn)}{lastSaved.frameOut - lastSaved.frameIn > 1 ? `–${time(lastSaved.frameOut)}` : ''}</strong>에 {lastSaved.kind === 'note' ? '메모' : '피드백'} 남김</span></div> : null}</div></aside>
     </ResizableWorkspace>
     <footer className="status-bar"><div><ShieldCheck size={17}/>원본 보존<button className="quiet shortcut-trigger" title="단축키 (?)" onClick={() => setShortcutsOpen(true)}><Keyboard size={15}/>단축키</button></div><div className="status-shortcuts" aria-label="주요 단축키"><span><kbd>Space</kbd> 재생</span><span><kbd>J</kbd><kbd>L</kbd> 5초</span><span><kbd>←</kbd><kbd>→</kbd> 1프레임 <small>(Shift 1초)</small></span><span><kbd>I</kbd><kbd>O</kbd> 구간</span><span><kbd>↑</kbd><kbd>↓</kbd> 피드백 이동</span><span><kbd>C</kbd> 피드백 쓰기</span><span><kbd>Enter</kbd> 저장</span></div><div><span className="status-media">{data.asset.width} × {data.asset.height} · 30 fps</span><span>피드백·메모 {data.comments.length}개</span>{editingMode ? <span>승인 {approved.length}개</span> : <span>로컬 자료 준비</span>}</div></footer>
