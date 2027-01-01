@@ -196,7 +196,7 @@ const MUSIC_NUDGE = 0.012, MUSIC_THRESHOLD = 0.060;
  * What one clip's media element should do now, given where the version's video is. Every decision is derived from the
  * main video's clock, so seeking, looping, buffering and speed changes need no separate handling.
  */
-export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPaused, mediaSeeking = false, correcting = false, startLead = 0 }) {
+export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPaused, mediaSeeking = false, correcting = false, startLead = 0, seekLead = 0 }) {
   const active = activeAt(clip, seconds), gain = clipGain(clip, seconds);
   // Before its start a clip waits on its first frame, so it can begin without loading.
   const target = clip.trimIn / FPS + clamp(seconds - clip.frameIn / FPS, 0, (clip.frameOut - clip.frameIn) / FPS);
@@ -205,11 +205,20 @@ export function planClipPlayback(clip, { seconds, playing, mediaTime, mediaPause
   if (playing && !mediaSeeking && seconds < clip.frameIn / FPS && clip.frameIn / FPS - seconds <= startLead && (!mediaPaused || Math.abs(drift) <= STILL_DRIFT)) return { ...still, play: true, seekTo: null };
   if (!active || !playing) return { ...still, seekTo: !mediaSeeking && seconds < clip.frameOut / FPS && Math.abs(drift) > STILL_DRIFT ? target : null };
   if (mediaSeeking) return { ...still, play: true, seekTo: null };
-  if (Math.abs(drift) > (mediaPaused ? NUDGE_DRIFT : SEEK_DRIFT)) return { ...still, play: true, seekTo: target };
+  if (Math.abs(drift) > (mediaPaused ? NUDGE_DRIFT : SEEK_DRIFT)) {
+    // A single stalled seek must not predict another long delay. A large
+    // lead can push the clip past the cut or trigger a second seek back.
+    const lead = seconds <= (clip.frameOut - 2) / FPS ? clamp(seekLead, 0, 1 / FPS) : 0;
+    return { ...still, play: true, seekTo: target + lead };
+  }
   const music = clip.kind === 'audio' && clip.frameOut - clip.frameIn >= 2 * FPS;
-  const threshold = music ? MUSIC_THRESHOLD : NUDGE_DRIFT;
+  const silentVideo = clip.kind === 'video' && clip.hasAudio === false;
+  const threshold = music ? MUSIC_THRESHOLD : silentVideo ? 0.75 / FPS : NUDGE_DRIFT;
   const nudge = Math.abs(drift) > (correcting ? SETTLED_DRIFT : threshold);
-  return { ...still, play: true, seekTo: null, rate: nudge ? 1 - Math.sign(drift) * (music ? MUSIC_NUDGE : NUDGE) : 1, correcting: nudge };
+  // A picture-only overlay has no sound to stretch. Recover a larger
+  // offset quickly, then ease back to normal without flushing the decoder.
+  const step = music ? MUSIC_NUDGE : silentVideo && Math.abs(drift) > 3 / FPS ? 0.1 : NUDGE;
+  return { ...still, play: true, seekTo: null, rate: nudge ? 1 - Math.sign(drift) * step : 1, correcting: nudge };
 }
 
 /**

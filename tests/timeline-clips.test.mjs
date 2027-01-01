@@ -73,6 +73,33 @@ test('playback plan follows the main clock: wait, start, catch up, jump, stop', 
   const paused = plan({ seconds: 5, mediaTime: 2, playing: false }); assert.deepEqual([paused.play, paused.seekTo], [false, 4], 'a paused video shows the clip frame under the playhead');
 });
 
+test('silent overlays correct sub-frame drift early and close larger gaps without seeking', () => {
+  const [clip] = resolve([place({ startFrame: 90, trimIn: 30, durationFrames: 90 }, insert)]);
+  const plan = (offset, input = {}) => planClipPlayback({ ...clip, hasAudio: false }, { playing: true, seconds: 4, mediaTime: 2 + offset, mediaPaused: false, ...input });
+  assert.equal(plan(0.02).rate, 1, 'ignore small timing jitter');
+  assert.equal(plan(0.03).rate, 0.95);
+  assert.equal(plan(-0.11).rate, 1.1);
+  assert.equal(plan(0.11).rate, 0.9);
+  assert.equal(plan(0.08).rate, 0.95, 'moderate gaps only need a small correction');
+  assert.equal(plan(0.11).seekTo, null);
+  assert.equal(plan(0.02, { correcting: true }).rate, 0.95);
+  assert.equal(plan(0.01, { correcting: true }).rate, 1);
+  const withSound = planClipPlayback(clip, { playing: true, seconds: 4, mediaTime: 2.11, mediaPaused: false });
+  assert.equal(withSound.rate, 0.95, 'do not apply the stronger correction to sound');
+});
+
+test('a slow seek cannot cause a second jump or skip the final frame', () => {
+  const [clip] = resolve([place({ startFrame: 90, trimIn: 30, durationFrames: 90 }, insert)]);
+  const plan = input => planClipPlayback(clip, { playing: true, seconds: 4, mediaTime: 0, mediaPaused: false, seekLead: 5, ...input });
+  const next = plan({});
+  assert.equal(next.seekTo, 2 + 1 / 30);
+  assert.equal(plan({ mediaTime: next.seekTo }).seekTo, null);
+  assert.equal(plan({ seekLead: 0.012 }).seekTo, 2.012, 'keep short measured decoder delays');
+  assert.equal(plan({ playing: false }).seekTo, 2, 'paused scrubbing is exact');
+  assert.equal(plan({ seconds: 5.99 }).seekTo, 3.99);
+  assert.equal(plan({ seconds: 2.5 }).seekTo, 1, 'preloading keeps the first frame');
+});
+
 test('split keeps the content continuous and the fades at the outer ends', () => {
   const clip = place({ startFrame: 90, trimIn: 30, durationFrames: 300, fadeIn: 15, fadeOut: 20 }), [resolved] = resolve([clip]);
   const { left, right } = splitClip(clip, resolved, 'v1', 190);

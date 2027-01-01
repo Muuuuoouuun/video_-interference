@@ -35,7 +35,13 @@ export function splitClip<T extends ClipPlacement>(clip: T, resolved: ResolvedCl
 export function clipGain(clip: ResolvedClip, seconds: number): number;
 export function originalGain(clips: ResolvedClip[], seconds: number): number;
 export function originalGainRanges(clips: ResolvedClip[]): { frameIn: number; frameOut: number; gain: number }[];
-export interface ClipPlaybackInput { seconds: number; playing: boolean; mediaTime: number; mediaPaused: boolean; mediaSeeking?: boolean; correcting?: boolean; /** Seconds of the version to start early by. */ startLead?: number }
+export interface ClipPlaybackInput {
+  seconds: number; playing: boolean; mediaTime: number; mediaPaused: boolean; mediaSeeking?: boolean; correcting?: boolean;
+  /** Seconds of the version to start early by. */
+  startLead?: number;
+  /** Estimated decoder delay in timeline seconds. */
+  seekLead?: number;
+}
 export interface ClipPlaybackPlan { active: boolean; gain: number; play: boolean; seekTo: number | null; rate: number; correcting: boolean }
 export function planClipPlayback(clip: ResolvedClip, input: ClipPlaybackInput): ClipPlaybackPlan;
 export function clipsNear(clips: ResolvedClip[], frame: number, window?: { ahead?: number; behind?: number; limit?: number }): ResolvedClip[];

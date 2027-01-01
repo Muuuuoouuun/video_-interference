@@ -37,8 +37,6 @@ interface Props {
 interface Playback { correcting: boolean; seekStarted: number; seekSeconds: number; failed: boolean; starting: { at: number; from: number } | null }
 
 const HAVE_FUTURE_DATA = 3;
-/** A decoder needs time to reach a new position; aiming ahead by the last measured time lands on the beat. */
-const MAX_SEEK_LEAD = 0.5;
 /** Time from play() to moving sound, measured on every start; the first value is a typical one. */
 const TYPICAL_START_SECONDS = 0.08, MAX_START_SECONDS = 0.3;
 const MIN_RATE = 0.0625, MAX_RATE = 16;
@@ -131,7 +129,8 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
     // Inside an insert everything else waits until the inserted video really moves.
     const playing = insert ? running && (insert.moving || insert.broken) : !video.paused && !video.ended && !video.seeking && video.readyState >= HAVE_FUTURE_DATA;
     const following = insert?.moving && Math.abs(insert.seconds - clock.offset) <= FOLLOW_SECONDS;
-    if (stage.current) stage.current.dataset.covering = String(Boolean(gap));
+    const covering = String(Boolean(gap));
+    if (stage.current && stage.current.dataset.covering !== covering) stage.current.dataset.covering = covering;
     const level = gap ? 0 : originalGain(mix.current.audible, seconds);
     if (Math.abs(video.volume - level) > 0.001) video.volume = level;
     for (const clip of latest.current) {
@@ -150,7 +149,11 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
       const leading = clip.id === gap?.id;
       // The inserted video is the clock itself, so while it moves there is nothing to correct.
       const at = leading && following ? Math.min((clip.frameOut - 0.5) / 30, clip.frameIn / 30 + insert.seconds) : seconds;
-      const plan = planClipPlayback(clip, { seconds: at, playing: leading ? running : playing, mediaTime: element.currentTime, mediaPaused: element.paused, mediaSeeking: element.seeking, correcting: entry.correcting, startLead: startSeconds.current * video.playbackRate });
+      const plan = planClipPlayback(clip, {
+        seconds: at, playing: leading ? running : playing,
+        mediaTime: element.currentTime, mediaPaused: element.paused, mediaSeeking: element.seeking, correcting: entry.correcting,
+        startLead: startSeconds.current * video.playbackRate, seekLead: leading ? 0 : entry.seekSeconds * video.playbackRate,
+      });
       entry.correcting = plan.correcting;
       const bypassed = clip.id === mix.current.bypassId, gain = bypassed ? 0 : plan.gain;
       if (Math.abs(element.volume - gain) > 0.001) element.volume = gain;
@@ -161,7 +164,7 @@ export function ClipPlayer({ videoRef, cues, bypassId, stageRef, clock, isRunnin
       if (plan.seekTo !== null) {
         entry.seekStarted = performance.now();
         entry.starting = null;
-        element.currentTime = plan.seekTo + INSIDE_FRAME + (plan.play && !leading ? Math.min(MAX_SEEK_LEAD, entry.seekSeconds * video.playbackRate) : 0);
+        element.currentTime = plan.seekTo + INSIDE_FRAME;
       }
       // play() on a finished file would start it over; the clip has simply run out of sound.
       if (plan.play && element.paused && (!element.ended || plan.seekTo !== null)) {
